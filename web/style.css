@@ -35,7 +35,8 @@ h3 {
   margin: 0.25rem 0;
 }
 button,
-.button {
+.button,
+.control {
   display: inline-block;
   min-height: 48px;
   padding: 0.65rem 1rem;
@@ -52,6 +53,7 @@ button:disabled {
   cursor: default;
 }
 button[aria-pressed="true"],
+.control[aria-current="page"],
 .button {
   background: #633c67;
   color: white;
@@ -78,6 +80,16 @@ section,
 details {
   margin: 1.2rem 0;
 }
+.control {
+  margin-right: 0;
+}
+.back,
+.sharing {
+  margin-block: 0.4rem;
+}
+.meta {
+  margin-top: -0.55rem;
+}
 summary {
   cursor: pointer;
   padding: 0.8rem;
@@ -96,11 +108,48 @@ summary {
   font-size: 0.9rem;
 }
 article {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
   background: #fff;
   border: 1px solid #dfd3df;
-  border-radius: 16px;
-  padding: 1rem;
-  margin: 1rem 0;
+  border-radius: 12px;
+  margin: 0.35rem 0;
+}
+.item-details {
+  min-width: 0;
+  flex: 1;
+  margin: 0;
+}
+.item-details summary {
+  padding: 0.4rem 0.55rem;
+  background: transparent;
+}
+.item-details h3 {
+  display: inline;
+  font-size: 1rem;
+}
+.item-meta:not(:empty) {
+  display: block;
+  font-size: 0.82rem;
+  font-weight: normal;
+}
+.item-extra {
+  padding: 0 0.55rem 0.55rem;
+}
+.item-extra p {
+  margin: 0.35rem 0;
+}
+.item-extra a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+}
+.item-action:not(:empty) {
+  padding: 0.25rem 0.25rem 0.25rem 0;
+}
+.item-action button {
+  padding-inline: 0.55rem;
 }
 label {
   display: block;
@@ -152,6 +201,7 @@ a {
 }
 button:focus-visible,
 a:focus-visible,
+summary:focus-visible,
 input:focus-visible,
 select:focus-visible {
   outline: 3px solid #a65022;
