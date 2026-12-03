@@ -18,6 +18,18 @@ import (
 
 const previewAddress = "127.0.0.1:8081"
 const previewTokenEnv = "UW_PREVIEW_CALLER_TOKEN"
+const previewListenEnv = "UW_PREVIEW_LISTEN_ADDRESS"
+const previewHostEnv = "UW_PREVIEW_SERVICE_HOST"
+
+func previewEndpoint(listen, host string) (string, string, error) {
+	if listen == "" && host == "" {
+		return previewAddress, previewAddress, nil
+	}
+	if !productpreview.ValidServiceEndpoint(listen, host) {
+		return "", "", errors.New("preview listener configuration invalid")
+	}
+	return listen, host, nil
+}
 
 type callerToken string
 
@@ -46,27 +58,35 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	listen, host, err := previewEndpoint(os.Getenv(previewListenEnv), os.Getenv(previewHostEnv))
+	if err != nil {
+		log.Fatal(err)
+	}
 	fetcher, err := productpreview.New(nil, nil)
 	if err != nil {
 		log.Fatal("preview initialization failed")
 	}
 	server := &http.Server{
-		Addr: previewAddress, Handler: previewHandler(token, fetcher.Fetch),
+		Addr: listen, Handler: previewHandler(host, token, fetcher.Fetch),
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 3 * time.Second,
 		WriteTimeout: 15 * time.Second, MaxHeaderBytes: 4096,
 		ErrorLog: log.New(io.Discard, "", 0),
 	}
-	if err := server.ListenAndServe(); err != nil {
+	listener, err := productpreview.ListenIPv4(server.Addr)
+	if err != nil {
+		log.Fatal("preview listener stopped")
+	}
+	if err := server.Serve(listener); err != nil {
 		log.Fatal("preview listener stopped")
 	}
 }
 
-func previewHandler(token callerToken, fetch func(context.Context, string) (productpreview.Preview, error)) http.Handler {
+func previewHandler(host string, token callerToken, fetch func(context.Context, string) (productpreview.Preview, error)) http.Handler {
 	slots := make(chan struct{}, 2)
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		response.Header().Set("Cache-Control", "no-store")
 		response.Header().Set("X-Content-Type-Options", "nosniff")
-		if request.Host != previewAddress || request.URL.EscapedPath() != "/preview" || request.URL.RawQuery != "" {
+		if request.Host != host || request.URL.EscapedPath() != "/preview" || request.URL.RawQuery != "" {
 			http.Error(response, "not found", http.StatusNotFound)
 			return
 		}
