@@ -16,6 +16,7 @@ Configure the environment privately:
 | `UW_MCP_AUDIENCE` | Dedicated MCP resource audience, distinct from browser client |
 | `UW_MCP_USERINFO_URL` | Optional exact issuer UserInfo URL; unset uses the signed MCP token's groups |
 | `UW_GROUPS_CLAIM` | Verified claim containing an array of group strings |
+| `UW_DISPLAY_NAME_CLAIM` | Browser ID token name claim: `display_name` (preferred with fallback to `name`) or `name` (default) |
 | `UW_SCOPES` | JSON array of additional scopes needed for name/group claims |
 | `UW_REQUIRED_GROUP` | Required verified group claim value for sign-in (one string, mandatory) |
 | `UW_ADMINS` | JSON array of exact `{Issuer, Subject}` administrator identities |
@@ -30,6 +31,15 @@ verified groups claim on browser sign-in, browser API requests and every MCP
 request. An empty setting fails closed. This replaces `UW_GROUPS`, which is no
 longer read. `UW_GROUPS_CLAIM` still identifies the claim containing group strings;
 `UW_ADMIN_GROUPS` and `UW_ADMINS` still grant metadata administration only.
+
+Provider-managed names refresh on fresh browser sign-in, not on session API
+requests or MCP calls. Blank, malformed or oversized name claims are ignored;
+if neither name is usable, a new account starts as `Member` and an existing
+name is retained. An admin rename pins the name. Existing names are also
+pinned on upgrade because earlier versions did not track who set them. To let
+an account follow its provider again, leave the display name unchanged and
+select **Use provider name from the next sign-in** in Administration. This
+does not change the name until the account signs in again.
 Existing browser sessions retain their verified claims until expiry; group changes
 require a new login or MCP bearer. Explicitly disabled accounts stay disabled.
 

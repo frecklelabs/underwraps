@@ -19,14 +19,15 @@ import (
 )
 
 type Config struct {
-	Origin         string
-	Issuer         string
-	ClientID       string
-	ClientSecret   string
-	MCPAudience    string
-	MCPUserInfoURL string
-	GroupsClaim    string
-	Scopes         []string
+	Origin           string
+	Issuer           string
+	ClientID         string
+	ClientSecret     string
+	MCPAudience      string
+	MCPUserInfoURL   string
+	GroupsClaim      string
+	DisplayNameClaim string
+	Scopes           []string
 }
 type principal struct {
 	Admin    bool
@@ -57,6 +58,9 @@ type Server struct {
 }
 
 func New(ctx context.Context, c Config, store *data.Store) (*Server, error) {
+	if c.DisplayNameClaim != "" && c.DisplayNameClaim != "name" && c.DisplayNameClaim != "display_name" {
+		return nil, errors.New("display name claim must be name or display_name")
+	}
 	for _, raw := range []string{c.Origin, c.Issuer} {
 		u, e := url.Parse(raw)
 		if e != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
@@ -114,6 +118,19 @@ func randomToken() string {
 func same(a, b string) bool {
 	return a != "" && b != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
+func browserName(claims map[string]json.RawMessage, preferred string) string {
+	for _, key := range []string{preferred, "name"} {
+		var name string
+		if key != "" && json.Unmarshal(claims[key], &name) == nil {
+			name = strings.TrimSpace(name)
+			if name != "" && len(name) <= 200 {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Server) normalize(ctx context.Context, raw string, v *oidc.IDTokenVerifier, tokenGroups bool) (principal, *oidc.IDToken, error) {
 	t, err := v.Verify(ctx, raw)
 	if err != nil {
@@ -128,7 +145,9 @@ func (s *Server) normalize(ctx context.Context, raw string, v *oidc.IDTokenVerif
 	}
 	var name string
 	_ = json.Unmarshal(claims["name"], &name)
-	if name == "" {
+	if v == s.browserVerifier {
+		name = browserName(claims, s.cfg.DisplayNameClaim)
+	} else if name == "" {
 		name = "Member"
 	}
 	groups := []string{}
@@ -214,10 +233,12 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid login", 401)
 		return
 	}
-	if _, err = s.store.SignIn(ctx, p.Identity, p.Name, p.Groups); err != nil {
+	account, err := s.store.SignInFromBrowser(ctx, p.Identity, p.Name, p.Groups)
+	if err != nil {
 		http.Error(w, "access denied", 403)
 		return
 	}
+	p.Name = account.User.Name
 	key := randomToken()
 	expiry := s.clock().Add(time.Hour)
 	if p.Expiry.Before(expiry) {

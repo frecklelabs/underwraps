@@ -636,7 +636,9 @@ test("default managers recover a list created before setup", async ({
       name: "Settings for Owner",
       exact: true,
     });
-    await ownSettings.getByLabel("Display name").fill("Second");
+    await ownSettings
+      .getByRole("textbox", { name: "Display name", exact: true })
+      .fill("Second");
     await ownSettings
       .getByRole("button", { name: "Save settings for Owner" })
       .click();
@@ -647,7 +649,9 @@ test("default managers recover a list created before setup", async ({
       name: "Settings for Third",
       exact: true,
     });
-    await listOwnerSettings.getByLabel("Display name").fill("Second");
+    await listOwnerSettings
+      .getByRole("textbox", { name: "Display name", exact: true })
+      .fill("Second");
     await listOwnerSettings
       .getByRole("button", { name: "Save settings for Third" })
       .click();

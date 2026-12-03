@@ -39,7 +39,7 @@ type arguments struct {
 
 var operationNames = []string{"lists", "detail", "deleted", "create_list", "update_list", "add_request", "update_request", "delete_request", "restore_request", "move_request", "add_surprise", "claim", "release_claim", "delete_surprise", "users", "set_user", "people", "sharing", "set_sharing"}
 
-func decode(raw []byte, a *arguments) error {
+func decode(raw []byte, a any) error {
 	if len(raw) == 0 {
 		raw = []byte("{}")
 	}
@@ -70,6 +70,38 @@ func safeURL(raw string) bool {
 func validRequest(r data.Request) bool {
 	return len(r.Name) <= 300 && len(r.Link) <= 2048 && len(r.Image) <= 2048 && len(r.Note) <= 10000 && len(r.Price) <= 100 && safeURL(r.Link) && safeURL(r.Image)
 }
+func managerIDs(raw []string) []int64 {
+	managers := make([]int64, 0, len(raw))
+	for _, manager := range raw {
+		managers = append(managers, id(manager))
+	}
+	return managers
+}
+func (s *Server) operateBrowser(ctx context.Context, p principal, op string, raw []byte) (any, error) {
+	if op != "set_user" {
+		var a arguments
+		if err := decode(raw, &a); err != nil {
+			return nil, err
+		}
+		return s.operate(ctx, p, op, a)
+	}
+	var a struct {
+		arguments
+		FollowProviderName bool `json:"follow_provider_name,omitempty"`
+	}
+	if err := decode(raw, &a); err != nil {
+		return nil, err
+	}
+	if !p.Admin {
+		return nil, data.ErrMissing
+	}
+	var displayName *string
+	if a.Name != "" {
+		displayName = &a.Name
+	}
+	err := s.store.SetUserSettings(ctx, p.Identity, id(a.User), displayName, a.FollowProviderName, a.Disabled, a.CanShareOwn, managerIDs(a.DefaultManagers))
+	return struct{}{}, err
+}
 func (s *Server) operate(ctx context.Context, p principal, op string, a arguments) (any, error) {
 	if (op == "users" || op == "set_user") && !p.Admin {
 		return nil, data.ErrMissing
@@ -80,10 +112,6 @@ func (s *Server) operate(ctx context.Context, p principal, op string, a argument
 	page := data.Page{Offset: a.Offset, Limit: a.Limit}
 	if page.Limit == 0 {
 		page.Limit = 100
-	}
-	managers := []int64{}
-	for _, m := range a.DefaultManagers {
-		managers = append(managers, id(m))
 	}
 	switch op {
 	case "lists":
@@ -136,7 +164,7 @@ func (s *Server) operate(ctx context.Context, p principal, op string, a argument
 		}
 		err = s.store.SetSharing(ctx, v, list, access)
 	case "set_user":
-		err = s.store.SetUser(ctx, v, id(a.User), a.Name, a.Disabled, a.CanShareOwn, managers)
+		err = s.store.SetUser(ctx, v, id(a.User), a.Name, a.Disabled, a.CanShareOwn, managerIDs(a.DefaultManagers))
 	default:
 		return nil, data.ErrMissing
 	}

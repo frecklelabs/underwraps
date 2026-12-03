@@ -791,19 +791,23 @@ function App() {
             </button>
             {users?.map((u) => (
               <form
-                key={u.ID}
+                key={`${u.ID}:${u.Name}`}
                 aria-label={"Settings for " + u.Name}
                 onSubmit={(e) => {
                   e.preventDefault();
-                  const f = new FormData(e.currentTarget);
+                  const form = e.currentTarget;
+                  const f = new FormData(form);
+                  const name = f.get("name");
                   run(async () => {
                     await api("set_user", {
                       user: u.ID,
-                      name: f.get("name"),
+                      name: name === u.Name ? undefined : name,
+                      follow_provider_name: f.has("follow_provider_name"),
                       disabled: f.has("disabled"),
                       can_share_own: f.has("can_share_own"),
                       default_managers: f.getAll("managers"),
                     });
+                    form.elements.follow_provider_name.checked = false;
                     setUsers(await api("users"));
                   });
                 }}
@@ -811,6 +815,10 @@ function App() {
                 <label>
                   Display name
                   <input name="name" defaultValue={u.Name} required />
+                </label>
+                <label className="check">
+                  <input name="follow_provider_name" type="checkbox" />
+                  Use provider name from the next sign-in (leave Display name unchanged)
                 </label>
                 <label className="check">
                   <input

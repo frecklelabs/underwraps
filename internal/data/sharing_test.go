@@ -262,6 +262,58 @@ func TestUnauthorizedAndMissingIndistinguishable(t *testing.T) {
 	}
 }
 
+func TestSchemaV3NameUpgrade(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v3.sqlite")
+	db, err := sql.Open("sqlite", path)
+	must(t, err)
+	_, err = db.Exec(schema + schemaV2 + schemaV3)
+	must(t, err)
+	legacy := Identity{"https://login.example.invalid", "legacy"}
+	_, err = db.Exec("INSERT INTO users(id,issuer,subject,name,can_share_own) VALUES(17,?,?,?,1)", legacy.Issuer, legacy.Subject, "Legacy override")
+	must(t, err)
+	_, err = db.Exec(`INSERT INTO lists(id,owner_id,name,occasion,created,updated) VALUES(1,17,'Ordered list','2099-12-25','created','updated');
+INSERT INTO items(id,list_id,creator_id,surprise,name,link,price,note,image,quantity,priority,created,updated,revision,deleted) VALUES
+(1,1,17,0,'Moved down','','','','',1,2,'created','updated',1,0),
+(2,1,17,0,'Moved up','','','','',1,1,'created','updated',1,0);`)
+	must(t, err)
+	must(t, db.Close())
+	config := Config{Path: path, Timezone: "UTC", Clock: time.Now, Issuer: legacy.Issuer, RequiredGroup: "fixture-family", Administrators: []Identity{legacy}}
+	store, err := Open(config)
+	must(t, err)
+	var version int
+	must(t, store.db.QueryRow("PRAGMA user_version").Scan(&version))
+	if version != 4 {
+		t.Fatalf("schema = %d, want 4", version)
+	}
+	view, err := store.ListDetail(ctx, legacy, 1, page)
+	must(t, err)
+	items := view.Owner.Items
+	if len(items) != 2 || items[0].ID != 2 || items[0].Priority != 1 || items[1].ID != 1 || items[1].Priority != 2 {
+		t.Fatal("display-name migration changed stored request order")
+	}
+	groups := []string{"fixture-family"}
+	account, err := store.SignInFromBrowser(ctx, legacy, "Provider Rename", groups)
+	must(t, err)
+	if account.User.ID != 17 || account.User.Name != "Legacy override" || !account.User.CanShareOwn {
+		t.Fatal(account)
+	}
+	must(t, store.SetUserSettings(ctx, legacy, 17, nil, true, false, true, nil))
+	must(t, store.Close())
+	store, err = Open(config)
+	must(t, err)
+	defer store.Close()
+	account, err = store.SignInFromBrowser(ctx, legacy, "", groups)
+	must(t, err)
+	if account.User.Name != "Legacy override" {
+		t.Fatal(account)
+	}
+	account, err = store.SignInFromBrowser(ctx, legacy, "Provider Rename", groups)
+	must(t, err)
+	if account.User.Name != "Provider Rename" || account.User.ID != 17 {
+		t.Fatal(account)
+	}
+}
+
 func TestSchemaV1Upgrade(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "v1.sqlite")
 	db, e := sql.Open("sqlite", path)
@@ -290,7 +342,7 @@ func TestSchemaV1Upgrade(t *testing.T) {
 	must(t, s.db.QueryRow("SELECT count(*) FROM claims").Scan(&claims))
 	must(t, s.db.QueryRow("SELECT count(*) FROM coordination").Scan(&history))
 	must(t, s.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name IN ('groups','memberships','shares')").Scan(&groups))
-	if version != 3 || claims != 1 || history != 1 || groups != 0 {
+	if version != 4 || claims != 1 || history != 1 || groups != 0 {
 		t.Fatal(version, claims, history, groups)
 	}
 	var enabled bool

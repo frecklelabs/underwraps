@@ -20,8 +20,8 @@ America/Chicago midnight boundary. The Go binary embeds the IANA timezone data.
 
 ## Schema and rollback
 
-The current schema is version 3 (`PRAGMA user_version`). Initialization and
-upgrades apply all missing versions in one transaction. Reopening v3 is a no-op;
+The current schema is version 4 (`PRAGMA user_version`). Initialization and
+upgrades apply all missing versions in one transaction. Reopening v4 is a no-op;
 newer schemas are refused. Version 2 adds fail-closed user settings, per-list
 access and default managers, and drops group sharing tables.
 Legacy group grants are **not** expanded into people grants: that would retain
@@ -36,7 +36,10 @@ revisions, IDs, grants, or coordination. A synthetic copy of a v2 database with
 tied priorities, claims, a removed request, and a surprise is upgraded, checked
 for integrity, reopened, and exercised in the browser. The original stays v2.
 
-Before allowing a v3 image to deploy, stop the v2 writer and preserve a private
+Version 4 marks all existing names as pinned without changing them. Newly
+created accounts follow the browser sign-in name by default.
+
+Before allowing a v4 image to deploy, stop the previous writer and preserve a private
 pre-migration backup of the **whole database and any journal/WAL companions**.
 Verify the backup on a separate recovery copy using a controlled tool inside the
 data boundary. Record the prior image digest, configuration, backup identity and
@@ -46,7 +49,7 @@ recovery, and never upload backups or real content to this repository.
 For binary-only rollback on compatible schema, stop the writer and restore the
 previous image digest. For incompatible migration rollback, keep the current
 database intact, restore the pre-migration backup into a separate directory,
-and start the recorded v2 binary against that copy. A v2 binary refuses v3;
+and start the recorded previous binary against that copy. A v3 binary refuses v4;
 do not change `user_version` to work around that check. Verify identity/per-list access,
 owner secrecy, buyer coordination, read-only archives and persistence before
 switching traffic. Restoring an older snapshot loses later writes; obtain the
