@@ -1,0 +1,86 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/frecklelabs/underwraps/internal/productpreview"
+)
+
+const previewAddress = "127.0.0.1:8081"
+
+func main() {
+	fetcher, err := productpreview.New(nil, nil)
+	if err != nil {
+		log.Fatal("preview initialization failed")
+	}
+	server := &http.Server{
+		Addr: previewAddress, Handler: previewHandler(fetcher.Fetch),
+		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 3 * time.Second,
+		WriteTimeout: 15 * time.Second, MaxHeaderBytes: 4096,
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+	if err := server.ListenAndServe(); err != nil {
+		log.Fatal("preview listener stopped")
+	}
+}
+
+func previewHandler(fetch func(context.Context, string) (productpreview.Preview, error)) http.Handler {
+	slots := make(chan struct{}, 2)
+	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		response.Header().Set("Cache-Control", "no-store")
+		response.Header().Set("X-Content-Type-Options", "nosniff")
+		if request.Host != previewAddress || request.URL.EscapedPath() != "/preview" || request.URL.RawQuery != "" {
+			http.Error(response, "not found", http.StatusNotFound)
+			return
+		}
+		if request.Method != http.MethodPost {
+			response.Header().Set("Allow", http.MethodPost)
+			http.Error(response, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if request.Header.Get("Content-Type") != "application/json" || request.Header.Get("Origin") != "" {
+			http.Error(response, "unsupported request", http.StatusUnsupportedMediaType)
+			return
+		}
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			http.Error(response, "preview busy", http.StatusServiceUnavailable)
+			return
+		}
+		var input struct {
+			URL string `json:"url"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(response, request.Body, 32<<10))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || strings.TrimSpace(input.URL) == "" {
+			http.Error(response, "invalid request", http.StatusBadRequest)
+			return
+		}
+		preview, err := fetch(request.Context(), input.URL)
+		switch {
+		case errors.Is(err, productpreview.ErrDestination):
+			http.Error(response, "destination not permitted", http.StatusBadRequest)
+		case errors.Is(err, productpreview.ErrBusy):
+			http.Error(response, "preview busy", http.StatusServiceUnavailable)
+		case err != nil:
+			http.Error(response, "preview unavailable", http.StatusBadGateway)
+		default:
+			response.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(response).Encode(struct {
+				Name     string `json:"name,omitempty"`
+				Price    string `json:"price,omitempty"`
+				Currency string `json:"currency,omitempty"`
+				JPEG     []byte `json:"jpeg,omitempty"`
+			}{preview.Name, preview.Price, preview.Currency, preview.JPEG})
+		}
+	})
+}
