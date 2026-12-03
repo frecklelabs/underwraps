@@ -1,0 +1,228 @@
+package productpreview
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/net/html"
+)
+
+var decimal = regexp.MustCompile(`^[0-9]{1,12}(\.[0-9]{1,4})?$`)
+var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
+
+func extract(body []byte) (Preview, string) {
+	tokens := html.NewTokenizer(bytes.NewReader(body))
+	meta := make(map[string]string)
+	var product map[string]any
+	count := 0
+	for kind := tokens.Next(); kind != html.ErrorToken; kind = tokens.Next() {
+		if kind != html.StartTagToken && kind != html.SelfClosingTagToken {
+			continue
+		}
+		token := tokens.Token()
+		switch token.Data {
+		case "meta":
+			key := strings.ToLower(attr(token, "property"))
+			switch key {
+			case "og:title", "og:image", "product:price:amount", "product:price:currency":
+				value := attr(token, "content")
+				if previous, seen := meta[key]; seen && previous != value {
+					value = ""
+				}
+				meta[key] = value
+			}
+		case "script":
+			if kind == html.StartTagToken && strings.EqualFold(strings.TrimSpace(attr(token, "type")), "application/ld+json") && tokens.Next() == html.TextToken {
+				decoder := json.NewDecoder(bytes.NewReader(tokens.Raw()))
+				decoder.UseNumber()
+				var data any
+				if json.Valid(tokens.Raw()) && decoder.Decode(&data) == nil {
+					for _, candidate := range nodes(data) {
+						if typed(candidate, "Product") {
+							count++
+							product = candidate
+						}
+					}
+				}
+			}
+		}
+	}
+	var preview Preview
+	var imageRef string
+	if count == 1 {
+		preview.Name = nameText(stringValue(product["name"]))
+		asset := product["image"]
+		if list, ok := asset.([]any); ok && len(list) > 0 {
+			asset = list[0]
+		}
+		if object, ok := asset.(map[string]any); ok {
+			asset = object["url"]
+		}
+		imageRef = imageLink(stringValue(asset))
+		offerValue := product["offers"]
+		if offers, ok := offerValue.([]any); ok && len(offers) == 1 {
+			offerValue = offers[0]
+		}
+		if offer, ok := offerValue.(map[string]any); ok && (offer["@type"] == nil || typed(offer, "Offer")) {
+			preview.Price, preview.Currency = pricePair(stringValue(offer["price"]), stringValue(offer["priceCurrency"]))
+		}
+	}
+	if preview.Name == "" {
+		preview.Name = nameText(meta["og:title"])
+	}
+	if imageRef == "" {
+		imageRef = imageLink(meta["og:image"])
+	}
+	if preview.Price == "" {
+		preview.Price, preview.Currency = pricePair(meta["product:price:amount"], meta["product:price:currency"])
+	}
+	return preview, imageRef
+}
+
+func nodes(value any) []map[string]any {
+	var values []any
+	switch value := value.(type) {
+	case []any:
+		values = value
+	case map[string]any:
+		values = []any{value}
+	}
+	var result []map[string]any
+	for _, value := range values {
+		if object, ok := value.(map[string]any); ok {
+			result = append(result, object)
+			if graph, ok := object["@graph"].([]any); ok {
+				for _, node := range graph {
+					if child, ok := node.(map[string]any); ok {
+						result = append(result, child)
+					}
+				}
+			}
+		}
+	}
+	return result
+}
+
+func attr(token html.Token, key string) string {
+	for _, attribute := range token.Attr {
+		if attribute.Key == key {
+			return attribute.Val
+		}
+	}
+	return ""
+}
+
+func typed(object map[string]any, kind string) bool {
+	matches := func(value any) bool {
+		text, ok := value.(string)
+		return ok && (text == kind || text == "https://schema.org/"+kind || text == "http://schema.org/"+kind)
+	}
+	if tags, ok := object["@type"].([]any); ok {
+		for _, tag := range tags {
+			if matches(tag) {
+				return true
+			}
+		}
+		return false
+	}
+	return matches(object["@type"])
+}
+
+func stringValue(value any) string {
+	switch value := value.(type) {
+	case string:
+		return value
+	case json.Number:
+		return value.String()
+	default:
+		return ""
+	}
+}
+
+func nameText(value string) string {
+	if !utf8.ValidString(value) || len(value) > 512 || strings.ContainsAny(value, "<>") {
+		return ""
+	}
+	value = strings.Join(strings.Fields(value), " ")
+	if strings.ContainsFunc(value, func(char rune) bool { return unicode.IsControl(char) || unicode.Is(unicode.Cf, char) }) {
+		return ""
+	}
+	return value
+}
+
+func imageLink(value string) string {
+	if len(value) > maxURL {
+		return ""
+	}
+	return strings.TrimSpace(value)
+}
+
+func pricePair(price, currency string) (string, string) {
+	price, currency = strings.TrimSpace(price), strings.TrimSpace(currency)
+	if !decimal.MatchString(price) || !currencyCode.MatchString(currency) {
+		return "", ""
+	}
+	return price, currency
+}
+
+func reencode(ctx context.Context, body []byte) []byte {
+	var decodeConfig func(io.Reader) (image.Config, error)
+	var decode func(io.Reader) (image.Image, error)
+	switch http.DetectContentType(body) {
+	case "image/jpeg":
+		decodeConfig, decode = jpeg.DecodeConfig, jpeg.Decode
+	case "image/png":
+		decodeConfig, decode = png.DecodeConfig, png.Decode
+	default:
+		return nil
+	}
+	config, err := decodeConfig(bytes.NewReader(body))
+	if err != nil || config.Width < 1 || config.Height < 1 ||
+		config.Width > 4096 || config.Height > 4096 || config.Width*config.Height > 4_000_000 || ctx.Err() != nil {
+		return nil
+	}
+	source, err := decode(cancellableReader{ctx, bytes.NewReader(body)})
+	if err != nil || source.Bounds().Dx() != config.Width || source.Bounds().Dy() != config.Height {
+		return nil
+	}
+	width, height := config.Width, config.Height
+	if largest := max(width, height); largest > 512 {
+		width, height = max(1, width*512/largest), max(1, height*512/largest)
+	}
+	dest := image.NewRGBA(image.Rect(0, 0, width, height))
+	for row := range height {
+		if ctx.Err() != nil {
+			return nil
+		}
+		for col := range width {
+			dest.Set(col, row, source.At(col*config.Width/width, row*config.Height/height))
+		}
+	}
+	var out bytes.Buffer
+	if jpeg.Encode(&out, dest, &jpeg.Options{Quality: 75}) != nil || out.Len() > 128<<10 || ctx.Err() != nil {
+		return nil
+	}
+	return out.Bytes()
+}
+
+type cancellableReader struct {
+	ctx context.Context
+	*bytes.Reader
+}
+
+func (reader cancellableReader) Read(buffer []byte) (int, error) {
+	if err := reader.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return reader.Reader.Read(buffer)
+}

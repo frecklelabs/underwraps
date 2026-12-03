@@ -113,6 +113,25 @@ func TestParserOpenerRejected(t *testing.T) {
 	}
 }
 
+func TestPreviewImportsStayIsolated(t *testing.T) {
+	const source = `package fixture; import "net"; import "golang.org/x/net/html"`
+	if err := inspect("internal/productpreview/fetch.go", []byte(source)); err != nil {
+		t.Fatal(err)
+	}
+	if err := inspect("internal/server/fetch.go", []byte(source)); err == nil {
+		t.Fatal("allowed preview imports in the server")
+	}
+	if err := inspect("internal/productpreview/fetch.go", []byte(`package fixture; import "github.com/frecklelabs/underwraps/internal/data"`)); err == nil {
+		t.Fatal("allowed preview to import the data package")
+	}
+	const previewImport = `package fixture; import "github.com/frecklelabs/underwraps/internal/productpreview"`
+	for _, path := range []string{"internal/data/fetch.go", "internal/server/fetch.go"} {
+		if err := inspect(path, []byte(previewImport)); err == nil || !strings.Contains(err.Error(), "product preview import is not allowed") {
+			t.Errorf("%s: want product preview import rejection, got %v", path, err)
+		}
+	}
+}
+
 func TestPrivateHandleAndSafeAliases(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "internal", "data")
