@@ -73,14 +73,16 @@ stored as manual links only; neither server nor embedded UI fetches product or
 image URLs. Links allow only HTTP(S), omit credentials, and open with noopener
 and noreferrer. The UI uses React text escaping, never HTML from item fields.
 
-The inert `internal/productpreview` package is not imported by the app and
-does not expose a service. It uses a single eight-second budget and two slots
-per fetcher, returns plain-text fields and an optional re-encoded JPEG, and
-counts admitted attempts and fields found without storing URLs or payloads.
-It requires separate service wiring, caller authentication, owner authorization
-and quotas, and independent network-level destination restrictions before use.
-Pass deployment-specific blocked prefixes and denied host suffixes from private
-configuration. Requests strip query strings and fragments; signed URLs,
+The standalone `cmd/product-preview` command is not imported by the app or
+included in its image. It binds only to loopback and accepts `POST /preview`
+with a JSON `url` field; it has no browser caller or deployment. Its fetcher
+uses a single eight-second budget and two slots, returns plain-text fields and
+an optional re-encoded JPEG, and counts admitted attempts and fields found
+without storing URLs or payloads.
+Non-loopback serving requires separate caller authentication, owner authorization
+and quotas, independent network-level destination restrictions, and private
+configuration for deployment-specific blocked prefixes and denied host suffixes.
+Requests strip query strings and fragments; signed URLs,
 JavaScript-only pages, unsupported images, and sites requiring compression or
 cookies may produce a partial preview or none.
 

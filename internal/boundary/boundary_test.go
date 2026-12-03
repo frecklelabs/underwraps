@@ -125,10 +125,16 @@ func TestPreviewImportsStayIsolated(t *testing.T) {
 		t.Fatal("allowed preview to import the data package")
 	}
 	const previewImport = `package fixture; import "github.com/frecklelabs/underwraps/internal/productpreview"`
-	for _, path := range []string{"internal/data/fetch.go", "internal/server/fetch.go"} {
+	if err := inspect("cmd/product-preview/main.go", []byte(previewImport)); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"internal/data/fetch.go", "internal/server/fetch.go", "cmd/underwraps/main.go"} {
 		if err := inspect(path, []byte(previewImport)); err == nil || !strings.Contains(err.Error(), "product preview import is not allowed") {
 			t.Errorf("%s: want product preview import rejection, got %v", path, err)
 		}
+	}
+	if err := inspect("cmd/product-preview/extra.go", []byte(`package fixture; import "github.com/frecklelabs/underwraps/internal/data"`)); err == nil {
+		t.Fatal("allowed the preview command to import family data")
 	}
 }
 

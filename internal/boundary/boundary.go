@@ -69,6 +69,7 @@ func inspect(path string, src []byte) error {
 	inData := strings.HasPrefix(path, "internal/data/") && !strings.Contains(strings.TrimPrefix(path, "internal/data/"), "/")
 	tooling := strings.HasPrefix(path, "internal/boundary/") && !strings.Contains(strings.TrimPrefix(path, "internal/boundary/"), "/")
 	preview := filepath.Dir(path) == "internal/productpreview"
+	previewCommand := path == "cmd/product-preview/main.go" || path == "cmd/product-preview/main_test.go"
 	imports := map[string]string{}
 	for _, i := range f.Imports {
 		p, err := strconv.Unquote(i.Path.Value)
@@ -80,13 +81,16 @@ func inspect(path string, src []byte) error {
 			name = i.Name.Name
 		}
 		imports[name] = p
-		if p == "github.com/frecklelabs/underwraps/internal/productpreview" {
-			return fmt.Errorf("%s: product preview import is not allowed before service wiring", path)
+		if p == "github.com/frecklelabs/underwraps/internal/productpreview" && !previewCommand {
+			return fmt.Errorf("%s: product preview import is not allowed outside its standalone command", path)
 		}
 		if !inData && p == "github.com/frecklelabs/underwraps/internal/boundary" && path != "cmd/check-boundary/main.go" {
 			return fmt.Errorf("%s: checker import outside checker command", path)
 		}
 		permitted := (p == "embed" && path == "internal/web/assets.go") || allowed[p] || (p == "github.com/frecklelabs/underwraps/internal/boundary" && path == "cmd/check-boundary/main.go") || (tooling && (strings.HasPrefix(p, "go/") || p == "bytes"))
+		if filepath.Dir(path) == "cmd/product-preview" && strings.HasPrefix(p, "github.com/frecklelabs/underwraps/") {
+			permitted = p == "github.com/frecklelabs/underwraps/internal/productpreview"
+		}
 		if preview {
 			switch p {
 			case "crypto/tls", "crypto/x509":
