@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,7 +14,77 @@ import (
 	"github.com/frecklelabs/underwraps/internal/productpreview"
 )
 
+func fixtureCallerToken(t *testing.T) callerToken {
+	t.Helper()
+	token, err := parseCallerToken(base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("f", 32))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+func TestParseCallerTokenRejectsInvalidConfiguration(t *testing.T) {
+	valid := string(fixtureCallerToken(t))
+	for name, value := range map[string]string{
+		"missing": "", "short": valid[:42], "padded": valid + "=",
+		"whitespace": valid[:42] + "\n", "invalid alphabet": "!" + valid[1:],
+		"noncanonical trailing bits": valid[:42] + "h",
+	} {
+		t.Run(name, func(t *testing.T) {
+			token, err := parseCallerToken(value)
+			if token != "" || err == nil || err.Error() != "preview caller credential missing or invalid" {
+				t.Fatal("expected a fixed configuration error and no token")
+			}
+		})
+	}
+}
+
+type unreadablePreviewBody struct{ t *testing.T }
+
+func (body unreadablePreviewBody) Read([]byte) (int, error) {
+	body.t.Fatal("unauthorized request body was read")
+	return 0, errors.New("unexpected body read")
+}
+
+func TestPreviewHandlerRejectsUnauthorizedBeforeReadingBody(t *testing.T) {
+	token := fixtureCallerToken(t)
+	validHeader := "Bearer " + string(token)
+	wrongHeader := "Bearer " + base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("g", 32)))
+	for _, test := range []struct {
+		name    string
+		token   callerToken
+		headers []string
+	}{
+		{name: "missing", token: token},
+		{name: "empty", token: token, headers: []string{"Bearer "}},
+		{name: "wrong token", token: token, headers: []string{wrongHeader}},
+		{name: "wrong scheme", token: token, headers: []string{"Basic " + string(token)}},
+		{name: "duplicate", token: token, headers: []string{validHeader, validHeader}},
+		{name: "combined", token: token, headers: []string{validHeader + ", " + wrongHeader}},
+		{name: "unconfigured handler", headers: []string{validHeader}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/preview", unreadablePreviewBody{t})
+			request.Host = previewAddress
+			request.Header.Set("Content-Type", "application/json")
+			for _, header := range test.headers {
+				request.Header.Add("Authorization", header)
+			}
+			response := httptest.NewRecorder()
+			previewHandler(test.token, func(context.Context, string) (productpreview.Preview, error) {
+				t.Fatal("unauthorized request reached the fetcher")
+				return productpreview.Preview{}, nil
+			}).ServeHTTP(response, request)
+			if response.Code != http.StatusUnauthorized || response.Body.String() != "unauthorized\n" ||
+				response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("WWW-Authenticate") != "Bearer" {
+				t.Fatal("expected the fixed no-store unauthorized response")
+			}
+		})
+	}
+}
+
 func TestPreviewHandler(t *testing.T) {
+	token := fixtureCallerToken(t)
 	for _, test := range []struct {
 		name, method, path, body, host, origin, contentType string
 		failure                                             error
@@ -54,9 +125,10 @@ func TestPreviewHandler(t *testing.T) {
 			request.Host = test.host
 			request.Header.Set("Content-Type", test.contentType)
 			request.Header.Set("Origin", test.origin)
+			request.Header.Set("Authorization", "Bearer "+string(token))
 			calls := 0
 			response := httptest.NewRecorder()
-			previewHandler(func(_ context.Context, raw string) (productpreview.Preview, error) {
+			previewHandler(token, func(_ context.Context, raw string) (productpreview.Preview, error) {
 				calls++
 				if raw != product {
 					t.Fatal("unexpected URL passed to fetcher")
@@ -79,11 +151,12 @@ func TestPreviewHandler(t *testing.T) {
 }
 
 func TestPreviewHandlerRejectsWhenBothSlotsOccupied(t *testing.T) {
+	token := fixtureCallerToken(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	started := make(chan struct{}, 4)
 	release := make(chan struct{})
-	handler := previewHandler(func(ctx context.Context, _ string) (productpreview.Preview, error) {
+	handler := previewHandler(token, func(ctx context.Context, _ string) (productpreview.Preview, error) {
 		started <- struct{}{}
 		select {
 		case <-ctx.Done():
@@ -92,19 +165,22 @@ func TestPreviewHandlerRejectsWhenBothSlotsOccupied(t *testing.T) {
 			return productpreview.Preview{Name: "Fixture"}, nil
 		}
 	})
-	send := func() <-chan *httptest.ResponseRecorder {
+	send := func(authenticated bool) <-chan *httptest.ResponseRecorder {
 		done := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/preview", strings.NewReader(`{"url":"https://product.example/"}`))
 			request.Host = previewAddress
 			request.Header.Set("Content-Type", "application/json")
+			if authenticated {
+				request.Header.Set("Authorization", "Bearer "+string(token))
+			}
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
 			done <- response
 		}()
 		return done
 	}
-	first, second := send(), send()
+	first, second := send(true), send(true)
 	for range 2 {
 		select {
 		case <-started:
@@ -113,7 +189,17 @@ func TestPreviewHandlerRejectsWhenBothSlotsOccupied(t *testing.T) {
 		}
 	}
 	select {
-	case response := <-send():
+	case response := <-send(false):
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthorized request during saturation returned %d", response.Code)
+		}
+	case <-started:
+		t.Fatal("unauthorized request reached the fetcher")
+	case <-ctx.Done():
+		t.Fatal("unauthorized request waited for a slot")
+	}
+	select {
+	case response := <-send(true):
 		if response.Code != http.StatusServiceUnavailable || response.Body.String() != "preview busy\n" || response.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("unexpected overload response: %d %q, headers %v", response.Code, response.Body, response.Header())
 		}
@@ -134,7 +220,7 @@ func TestPreviewHandlerRejectsWhenBothSlotsOccupied(t *testing.T) {
 		}
 	}
 	select {
-	case response := <-send():
+	case response := <-send(true):
 		if response.Code != http.StatusOK {
 			t.Fatalf("request after freeing slots returned %d", response.Code)
 		}
