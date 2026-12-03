@@ -60,6 +60,21 @@ jobs:
           context: .
           push: false
           platforms: linux/amd64
+      - name: Build standalone preview image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          target: product-preview
+          push: false
+          load: true
+          tags: underwraps-product-preview:check
+          platforms: linux/amd64
+      - name: Check preview fails closed without credentials
+        run: |
+          status=0
+          output=$(timeout 10s docker run --rm --network=none underwraps-product-preview:check 2>&1) || status=$?
+          test "$status" -eq 1
+          [[ "$output" == *"preview caller credential missing or invalid" ]]
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: image
