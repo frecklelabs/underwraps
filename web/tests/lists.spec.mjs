@@ -347,32 +347,19 @@ test.afterEach(async ({ browser }, info) => {
   }
 });
 
-test("sharing managers control access while an owner cannot share", async ({
+test("default managers recover a list created before setup", async ({
   browser,
 }) => {
   const contexts = await Promise.all(
     [0, 1, 2].map(() => browser.newContext({ ignoreHTTPSErrors: true })),
   );
   try {
-    const [owner, manager, sibling] = await Promise.all(
+    const [owner, manager, admin] = await Promise.all(
       contexts.map((c) => c.newPage()),
     );
-    await login(sibling, "Third");
+    await login(owner, "Third");
     await login(manager, "Second");
-    await login(owner, "Owner");
-    await owner.getByText("Administration", { exact: true }).click();
-    await owner
-      .getByRole("button", { name: "Load accounts", exact: true })
-      .click();
-    const settings = owner.getByRole("form", {
-      name: "Settings for Owner",
-      exact: true,
-    });
-    await settings.getByLabel("Can share own lists", { exact: true }).uncheck();
-    await settings
-      .getByRole("button", { name: "Save settings for Owner", exact: true })
-      .click();
-    await expect(settings.getByRole("button")).toBeEnabled();
+    await login(admin, "Owner");
     await owner.getByText("Create a list", { exact: true }).click();
     const create = owner
       .locator("details")
@@ -393,17 +380,30 @@ test("sharing managers control access while an owner cannot share", async ({
       name: "Who can see this",
       exact: true,
     });
+    await expect(ownerSharing).toContainText(
+      "Only a sharing manager can share this list, and none is set.",
+    );
+    await expect(manager.getByText("No lists here yet.")).toBeVisible();
+    await admin.getByText("Administration", { exact: true }).click();
+    await admin.getByRole("button", { name: "Load accounts", exact: true }).click();
+    const settings = admin.getByRole("form", { name: "Settings for Third", exact: true });
+    await expect(settings).toContainText("Active lists nobody can share: 1");
+    await expect(settings.getByRole("checkbox", { name: "Owner", exact: true })).toHaveCount(0);
+    await settings.getByRole("checkbox", { name: "Second", exact: true }).check();
+    await settings.getByRole("button", { name: "Save settings for Third", exact: true }).click();
+    await expect(settings).toContainText("Active lists nobody can share: 0");
+    await expect(admin.getByText("Private celebration", { exact: true })).toHaveCount(0);
+    await owner.reload();
+    await open(owner, "Private celebration");
     await expect(ownerSharing).toContainText("Sharing is read only.");
     await expect(ownerSharing).toContainText("Second · Sharing manager");
     await expect(
       ownerSharing.getByRole("button", { name: "Save sharing" }),
     ).toHaveCount(0);
-    await sibling.reload();
-    await expect(sibling.getByText("No lists here yet.")).toBeVisible();
     await manager.reload();
     await open(manager, "Private celebration");
     await manager
-      .getByLabel("Access for Third", { exact: true })
+      .getByLabel("Access for Owner", { exact: true })
       .selectOption("viewer");
     await manager
       .getByRole("button", { name: "Save sharing", exact: true })
@@ -411,13 +411,13 @@ test("sharing managers control access while an owner cannot share", async ({
     await expect(
       manager.getByRole("button", { name: "Save sharing", exact: true }),
     ).toBeEnabled();
-    await sibling.reload();
-    await open(sibling, "Private celebration");
+    await admin.reload();
+    await open(admin, "Private celebration");
     await expect(
-      sibling.getByRole("region", { name: "Who can see this" }),
+      admin.getByRole("region", { name: "Who can see this" }),
     ).toContainText("Sharing is read only.");
     await manager
-      .getByLabel("Access for Third", { exact: true })
+      .getByLabel("Access for Owner", { exact: true })
       .selectOption("");
     await manager
       .getByRole("button", { name: "Save sharing", exact: true })
@@ -425,8 +425,8 @@ test("sharing managers control access while an owner cannot share", async ({
     await expect(
       manager.getByRole("button", { name: "Save sharing", exact: true }),
     ).toBeEnabled();
-    await sibling.reload();
-    await expect(sibling.getByText("No lists here yet.")).toBeVisible();
+    await admin.reload();
+    await expect(admin.getByText("Private celebration", { exact: true })).toHaveCount(0);
     await manager
       .getByLabel("Access for Second", { exact: true })
       .selectOption("");
@@ -438,7 +438,7 @@ test("sharing managers control access while an owner cannot share", async ({
     await open(owner, "Private celebration");
     await expect(
       owner.getByRole("region", { name: "Who can see this" }),
-    ).not.toContainText("Third");
+    ).not.toContainText("Owner · Viewer");
   } finally {
     await Promise.all(contexts.map((c) => c.close()));
   }

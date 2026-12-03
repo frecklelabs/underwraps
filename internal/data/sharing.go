@@ -44,16 +44,19 @@ func (s *Store) Sharing(ctx context.Context, v Identity, list int64) (Sharing, e
 		return Sharing{}, err
 	}
 	out := Sharing{Access: []Access{}, CanEdit: allowed && !l.Archived}
-	rows, err := s.db.QueryContext(ctx, "SELECT user_id,role FROM list_access WHERE list_id=? AND active=1 ORDER BY user_id", list)
+	rows, err := s.db.QueryContext(ctx, `SELECT a.user_id,a.role,u.disabled FROM list_access a
+		JOIN users u ON u.id=a.user_id WHERE a.list_id=? AND a.active=1 ORDER BY a.user_id`, list)
 	if err != nil {
 		return Sharing{}, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var a Access
-		if err = rows.Scan(&a.UserID, &a.Role); err != nil {
+		var disabled bool
+		if err = rows.Scan(&a.UserID, &a.Role, &disabled); err != nil {
 			return Sharing{}, err
 		}
+		out.HasEnabledManager = out.HasEnabledManager || (a.Role == "manager" && !disabled)
 		out.Access = append(out.Access, a)
 	}
 	return out, rows.Err()

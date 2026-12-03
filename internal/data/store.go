@@ -68,12 +68,11 @@ func Open(c Config) (*Store, error) {
 	}
 	return s, nil
 }
-func (s *Store) Close() error       { return s.db.Close() }
-func validIdentity(v Identity) bool { return v.Issuer != "" && v.Subject != "" }
-func (s *Store) now() string        { return s.clock().UTC().Format(time.RFC3339Nano) }
-func (s *Store) archived(date string) bool {
-	return s.clock().In(s.location).Format("2006-01-02") > date
-}
+func (s *Store) Close() error              { return s.db.Close() }
+func validIdentity(v Identity) bool        { return v.Issuer != "" && v.Subject != "" }
+func (s *Store) now() string               { return s.clock().UTC().Format(time.RFC3339Nano) }
+func (s *Store) today() string             { return s.clock().In(s.location).Format("2006-01-02") }
+func (s *Store) archived(date string) bool { return s.today() > date }
 func (s *Store) migrate() error {
 	var version int
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
@@ -158,13 +157,22 @@ func (s *Store) Register(ctx context.Context, v Identity, name string) (User, er
 	err = s.db.QueryRowContext(ctx, "SELECT name,can_share_own FROM users WHERE id=?", id).Scan(&u.Name, &u.CanShareOwn)
 	return u, err
 }
+
+const orphanedList = `l.owner_id=owner.id AND l.occasion>=?
+	AND (owner.can_share_own=0 OR owner.disabled=1)
+	AND NOT EXISTS (
+		SELECT 1 FROM list_access a JOIN users manager ON manager.id=a.user_id
+		WHERE a.list_id=l.id AND a.active=1 AND a.role='manager' AND manager.disabled=0
+	)`
+
 func (s *Store) Users(ctx context.Context, v Identity) ([]User, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.admin(ctx, v); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT id,issuer,subject,name,disabled,can_share_own FROM users ORDER BY id")
+	rows, err := s.db.QueryContext(ctx, `SELECT id,issuer,subject,name,disabled,can_share_own,
+		(SELECT count(*) FROM lists l WHERE `+orphanedList+`) FROM users owner ORDER BY id`, s.today())
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +180,7 @@ func (s *Store) Users(ctx context.Context, v Identity) ([]User, error) {
 	out := []User{}
 	for rows.Next() {
 		var u User
-		if err = rows.Scan(&u.ID, &u.Identity.Issuer, &u.Identity.Subject, &u.Name, &u.Disabled, &u.CanShareOwn); err != nil {
+		if err = rows.Scan(&u.ID, &u.Identity.Issuer, &u.Identity.Subject, &u.Name, &u.Disabled, &u.CanShareOwn, &u.OrphanedListCount); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -267,6 +275,16 @@ func (s *Store) SetUser(ctx context.Context, v Identity, id int64, name string, 
 	}
 	for _, m := range managers {
 		if _, err = tx.ExecContext(ctx, "INSERT INTO default_managers VALUES(?,?)", id, m); err != nil {
+			return err
+		}
+	}
+	if len(managers) > 0 {
+		_, err = tx.ExecContext(ctx, `INSERT INTO list_access (list_id,user_id,role,active)
+			SELECT l.id,d.manager_id,'manager',1 FROM lists l
+			JOIN users owner ON owner.id=l.owner_id JOIN default_managers d ON d.user_id=owner.id
+			WHERE owner.id=? AND `+orphanedList+`
+			ON CONFLICT(list_id,user_id) DO UPDATE SET role=excluded.role,active=excluded.active`, id, s.today())
+		if err != nil {
 			return err
 		}
 	}

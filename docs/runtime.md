@@ -35,9 +35,11 @@ require a new login or MCP bearer. Explicitly disabled accounts stay disabled.
 List visibility is independent of group claims. Owners always see their own
 requests; active per-list viewers and managers see the gift coordination view.
 Administrators have no content bypass. Users start with `CanShareOwn=false`.
-Admin settings select default managers for future lists, and cannot select the
-admin making the change or the list owner. Every selected person must first
-sign in. Settings do not retroactively alter existing lists. The people picker
+Admin settings select default managers for new lists. Saving defaults also
+assigns them to existing unarchived lists with neither an enabled manager nor
+an enabled owner allowed to share. Other existing lists are left alone. The
+admin making the change and the list owner cannot be selected. Every selected
+person must first sign in. The people picker
 returns only IDs and display names, including disabled signed-in accounts;
 disabled people cannot be added to sharing or defaults.
 
@@ -91,7 +93,7 @@ owner or viewer results; `set_*` operations return an empty object.
   owner's default settings, excluding disabled managers.
 - `update_list`: `list`, `name`, `date`; changes only owner list metadata.
 - `people`: no arguments; display-name picker for signed-in people.
-- `sharing`: `list`; returns `Access: [{UserID, Role}]` and `CanEdit`.
+- `sharing`: `list`; returns `Access: [{UserID, Role}]`, `CanEdit`, and `HasEnabledManager`.
 - `set_sharing`: `list`, `access: [{user: "ID", role: "viewer"|"manager"}]`;
   atomically replaces active grants. Owner cannot be included. Only a manager
   or an owner with `can_share_own` can edit; archived sharing is frozen. When
@@ -100,7 +102,9 @@ owner or viewer results; `set_*` operations return an empty object.
 - `set_user`: admin only; `user`, `name`, `disabled`, `can_share_own`,
   `default_managers: ["ID"]`. This replaces all settings; omitted booleans are
   false and omitted defaults are empty. Admins cannot name themselves or the
-  target user as a default manager. `users` returns these settings with metadata.
+  target user as a default manager. Any orphaned-list grants are saved in the
+  same transaction, without changing content timestamps or revisions. `users`
+  returns the settings and `OrphanedListCount`, with no list IDs or content.
 
 Other arguments: `list`, `item`, `user` IDs; `request` with
 `Name/Link/Price/Note/Image/Quantity/Priority`; `archived`, `offset`, `limit`.

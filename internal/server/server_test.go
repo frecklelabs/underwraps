@@ -607,12 +607,18 @@ func TestSetUserCannotDisableLastManager(t *testing.T) {
 	if manager == "" || child == "" {
 		t.Fatal("missing people")
 	}
-	f.http(t, adminCookie, adminCSRF, "set_user", map[string]any{"user": child, "name": "Third", "default_managers": []string{manager}}, 200)
-	raw := f.http(t, childCookie, childCSRF, "create_list", map[string]any{"name": "Private", "date": time.Now().AddDate(0, 0, 2).Format("2006-01-02")}, 200)
+	raw := f.http(t, childCookie, childCSRF, "create_list", map[string]any{"name": "Unshared celebration", "date": time.Now().AddDate(0, 0, 2).Format("2006-01-02")}, 200)
 	var list struct{ ID string }
 	if err := json.Unmarshal(raw, &list); err != nil {
 		t.Fatal(err)
 	}
+	users := f.http(t, adminCookie, adminCSRF, "users", map[string]any{}, 200)
+	if !bytes.Contains(users, []byte(`"OrphanedListCount":1`)) || bytes.Contains(users, []byte("Unshared celebration")) {
+		t.Fatal("admin should see the orphan count, not the list")
+	}
+	f.http(t, managerCookie, managerCSRF, "users", map[string]any{}, 404)
+	f.http(t, managerCookie, managerCSRF, "detail", map[string]any{"list": list.ID}, 404)
+	f.http(t, adminCookie, adminCSRF, "set_user", map[string]any{"user": child, "name": "Third", "default_managers": []string{manager}}, 200)
 	args := map[string]any{"user": manager, "name": "Changed", "disabled": true}
 	// A non-admin cannot change account settings; admin gets the same generic
 	// validation error over either transport without learning any list content.
