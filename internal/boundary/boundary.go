@@ -68,6 +68,7 @@ func inspect(path string, src []byte) error {
 	}
 	inData := strings.HasPrefix(path, "internal/data/") && !strings.Contains(strings.TrimPrefix(path, "internal/data/"), "/")
 	tooling := strings.HasPrefix(path, "internal/boundary/") && !strings.Contains(strings.TrimPrefix(path, "internal/boundary/"), "/")
+	preview := filepath.Dir(path) == "internal/productpreview"
 	imports := map[string]string{}
 	for _, i := range f.Imports {
 		p, err := strconv.Unquote(i.Path.Value)
@@ -79,10 +80,21 @@ func inspect(path string, src []byte) error {
 			name = i.Name.Name
 		}
 		imports[name] = p
+		if p == "github.com/frecklelabs/underwraps/internal/productpreview" {
+			return fmt.Errorf("%s: product preview import is not allowed before service wiring", path)
+		}
 		if !inData && p == "github.com/frecklelabs/underwraps/internal/boundary" && path != "cmd/check-boundary/main.go" {
 			return fmt.Errorf("%s: checker import outside checker command", path)
 		}
 		permitted := (p == "embed" && path == "internal/web/assets.go") || allowed[p] || (p == "github.com/frecklelabs/underwraps/internal/boundary" && path == "cmd/check-boundary/main.go") || (tooling && (strings.HasPrefix(p, "go/") || p == "bytes"))
+		if preview {
+			switch p {
+			case "image", "image/jpeg", "image/png", "mime", "net", "net/netip", "regexp", "unicode", "unicode/utf8", "golang.org/x/net/html":
+				permitted = true
+			case "github.com/frecklelabs/underwraps/internal/data", "github.com/frecklelabs/underwraps/internal/server", "github.com/frecklelabs/underwraps/internal/web":
+				permitted = false
+			}
+		}
 		if !inData && (!permitted || p == "syscall") {
 			return fmt.Errorf("%s: import %s outside data boundary", path, p)
 		}

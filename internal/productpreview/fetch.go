@@ -1,0 +1,252 @@
+package productpreview
+
+import (
+	"context"
+	"errors"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	maxURL   = 4096
+	maxHTML  = 1 << 20
+	maxImage = 2 << 20
+)
+
+var (
+	ErrDestination = errors.New("product destination not permitted")
+	ErrUnavailable = errors.New("product preview unavailable")
+	ErrBusy        = errors.New("product preview busy")
+)
+
+type Preview struct {
+	Name     string
+	Price    string
+	Currency string
+	JPEG     []byte
+}
+
+type Coverage struct {
+	Attempts, Name, Price, Image uint64
+}
+
+type Fetcher struct {
+	denied                       []string
+	blocked                      []netip.Prefix
+	lookup                       func(context.Context, string, string) ([]netip.Addr, error)
+	dial                         func(context.Context, string, string) (net.Conn, error)
+	allowAddress                 func(netip.Addr) bool
+	slots                        chan struct{}
+	attempts, name, price, image atomic.Uint64
+}
+
+// New creates one shared fetcher for a standalone process. Additional blocked
+// prefixes and host (including subdomain) denials come from private configuration.
+func New(denied []string, blocked []netip.Prefix) (*Fetcher, error) {
+	fetcher := &Fetcher{
+		blocked: append([]netip.Prefix(nil), blocked...),
+		lookup:  net.DefaultResolver.LookupNetIP,
+		dial:    (&net.Dialer{}).DialContext,
+		slots:   make(chan struct{}, 2),
+	}
+	for _, host := range denied {
+		host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+		if !validHost(host) {
+			return nil, ErrDestination
+		}
+		fetcher.denied = append(fetcher.denied, host)
+	}
+	for _, prefix := range fetcher.blocked {
+		if !prefix.IsValid() || prefix.Addr().Is4In6() {
+			return nil, ErrDestination
+		}
+	}
+	fetcher.allowAddress = fetcher.public
+	return fetcher, nil
+}
+
+func (fetcher *Fetcher) Coverage() Coverage {
+	return Coverage{fetcher.attempts.Load(), fetcher.name.Load(), fetcher.price.Load(), fetcher.image.Load()}
+}
+
+func (fetcher *Fetcher) Fetch(ctx context.Context, raw string) (Preview, error) {
+	if len(raw) > maxURL {
+		return Preview{}, ErrDestination
+	}
+	target, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || fetcher.normalize(target) != nil {
+		return Preview{}, ErrDestination
+	}
+	select {
+	case fetcher.slots <- struct{}{}:
+		defer func() { <-fetcher.slots }()
+	default:
+		return Preview{}, ErrBusy
+	}
+	fetcher.attempts.Add(1)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	transport := &http.Transport{
+		DialContext: fetcher.dialPublic, DisableKeepAlives: true,
+		DisableCompression: true, MaxResponseHeaderBytes: 32 << 10,
+	}
+	client := &http.Client{Transport: transport, CheckRedirect: func(request *http.Request, prior []*http.Request) error {
+		if len(prior) > 2 {
+			return ErrDestination
+		}
+		request.Header.Del("Referer")
+		return fetcher.normalize(request.URL)
+	}}
+	body, page, err := readResource(ctx, client, target, maxHTML, "text/html")
+	if err != nil {
+		return Preview{}, err
+	}
+	preview, imageRef := extract(body)
+	if imageRef != "" && ctx.Err() == nil {
+		if asset, err := page.Parse(imageRef); err == nil && fetcher.normalize(asset) == nil {
+			if imageBody, _, err := readResource(ctx, client, asset, maxImage, "image/jpeg", "image/png"); err == nil {
+				preview.JPEG = reencode(ctx, imageBody)
+			}
+		}
+	}
+	if preview.Name != "" {
+		fetcher.name.Add(1)
+	}
+	if preview.Price != "" {
+		fetcher.price.Add(1)
+	}
+	if len(preview.JPEG) != 0 {
+		fetcher.image.Add(1)
+	}
+	return preview, nil
+}
+
+func readResource(ctx context.Context, client *http.Client, target *url.URL, limit int64, mediaTypes ...string) ([]byte, *url.URL, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return nil, nil, ErrDestination
+	}
+	request.Header.Set("Accept", strings.Join(mediaTypes, ", "))
+	request.Header.Set("User-Agent", "UnderWraps-ProductPreview/1")
+	response, err := client.Do(request)
+	if err != nil {
+		if errors.Is(err, ErrDestination) {
+			return nil, nil, ErrDestination
+		}
+		return nil, nil, ErrUnavailable
+	}
+	defer response.Body.Close()
+	contentType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	matched := false
+	for _, mediaType := range mediaTypes {
+		matched = matched || contentType == mediaType
+	}
+	encoding := response.Header.Get("Content-Encoding")
+	if response.StatusCode != http.StatusOK || !matched || response.ContentLength > limit || (encoding != "" && encoding != "identity") {
+		return nil, nil, ErrUnavailable
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil || int64(len(body)) > limit {
+		return nil, nil, ErrUnavailable
+	}
+	if strings.HasPrefix(contentType, "image/") && http.DetectContentType(body) != contentType {
+		return nil, nil, ErrUnavailable
+	}
+	return body, response.Request.URL, nil
+}
+
+func (fetcher *Fetcher) normalize(target *url.URL) error {
+	if target == nil || len(target.String()) > maxURL || target.Opaque != "" || target.User != nil {
+		return ErrDestination
+	}
+	port := target.Port()
+	if !(target.Scheme == "http" && (port == "" || port == "80") || target.Scheme == "https" && (port == "" || port == "443")) {
+		return ErrDestination
+	}
+	host := strings.ToLower(strings.TrimSuffix(target.Hostname(), "."))
+	if !validHost(host) {
+		return ErrDestination
+	}
+	for _, denied := range fetcher.denied {
+		if host == denied || strings.HasSuffix(host, "."+denied) {
+			return ErrDestination
+		}
+	}
+	target.Host, target.RawQuery, target.Fragment, target.RawFragment, target.ForceQuery = host, "", "", "", false
+	return nil
+}
+
+func validHost(host string) bool {
+	if len(host) > 253 || !strings.Contains(host, ".") {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, char := range label {
+			if !(char >= 'a' && char <= 'z' || char >= '0' && char <= '9' || char == '-') {
+				return false
+			}
+		}
+	}
+	for _, char := range host[strings.LastIndexByte(host, '.')+1:] {
+		if char >= 'a' && char <= 'z' {
+			return true
+		}
+	}
+	return false
+}
+
+var globalIPv6 = netip.MustParsePrefix("2000::/3")
+
+var special = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+}
+
+func (fetcher *Fetcher) public(address netip.Addr) bool {
+	if !address.IsGlobalUnicast() || address.IsPrivate() || address.Zone() != "" || (address.Is6() && !globalIPv6.Contains(address)) {
+		return false
+	}
+	for _, prefixes := range [][]netip.Prefix{special, fetcher.blocked} {
+		for _, prefix := range prefixes {
+			if prefix.Contains(address) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (fetcher *Fetcher) dialPublic(ctx context.Context, network, destination string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(destination)
+	if err != nil || (port != "80" && port != "443") || !validHost(host) {
+		return nil, ErrDestination
+	}
+	addresses, err := fetcher.lookup(ctx, "ip", host+".")
+	if err != nil || len(addresses) == 0 {
+		return nil, ErrUnavailable
+	}
+	for _, address := range addresses {
+		if !fetcher.allowAddress(address.Unmap()) {
+			return nil, ErrDestination
+		}
+	}
+	return fetcher.dial(ctx, network, net.JoinHostPort(addresses[0].Unmap().String(), port))
+}
