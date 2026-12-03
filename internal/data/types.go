@@ -28,12 +28,13 @@ type Config struct {
 	AdministratorGroups []string
 }
 type User struct {
-	ID              int64
-	Identity        Identity
-	Name            string
-	Disabled        bool
-	CanShareOwn     bool
-	DefaultManagers []int64
+	ID                int64
+	Identity          Identity
+	Name              string
+	Disabled          bool
+	CanShareOwn       bool
+	DefaultManagers   []int64
+	OrphanedListCount int
 }
 type Request struct {
 	Name     string
@@ -111,6 +112,7 @@ type Access struct {
 	Role   string
 }
 type Sharing struct {
-	Access  []Access
-	CanEdit bool
+	Access            []Access
+	CanEdit           bool
+	HasEnabledManager bool
 }

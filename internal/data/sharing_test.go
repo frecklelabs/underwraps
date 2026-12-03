@@ -91,7 +91,7 @@ func TestSharingGuardRails(t *testing.T) {
 	must(t, f.s.SetSharing(ctx, f.owner, f.list.ID, nil))
 	_, e := f.s.ListDetail(ctx, f.other, f.list.ID, page)
 	wantErr(t, e, ErrMissing)
-	// Defaults apply only at creation; metadata edits cannot alter old list grants.
+	// The owner can share, so this list is not eligible for backfill.
 	must(t, f.s.SetUser(ctx, f.admin, f.users[1].ID, "owner", false, true, []int64{f.users[3].ID}))
 	sh, e := f.s.Sharing(ctx, f.owner, f.list.ID)
 	must(t, e)
@@ -112,6 +112,73 @@ func TestSharingGuardRails(t *testing.T) {
 	must(t, e)
 	if sh.CanEdit {
 		t.Fatal("archive editable")
+	}
+}
+
+func TestOrphanedListBackfillDifferential(t *testing.T) {
+	f := setup(t)
+	ownerID, memberID, otherID, outsiderID := f.users[1].ID, f.users[2].ID, f.users[3].ID, f.users[4].ID
+	managed := f.list
+	must(t, f.s.SetUser(ctx, f.admin, ownerID, "owner", false, true, nil))
+	orphan, err := f.s.CreateList(ctx, f.owner, "Active", "2030-12-26")
+	must(t, err)
+	archive, err := f.s.CreateList(ctx, f.owner, "Past", "2030-12-25")
+	must(t, err)
+	must(t, f.s.SetSharing(ctx, f.owner, orphan.ID, []Access{{UserID: outsiderID, Role: "manager"}, {UserID: memberID, Role: "viewer"}}))
+	must(t, f.s.SetUser(ctx, f.admin, outsiderID, "outsider", true, false, nil))
+	must(t, f.s.SetUser(ctx, f.admin, ownerID, "owner", false, false, nil))
+	*f.now = f.now.AddDate(0, 0, 1)
+	hasCount := func(want int) {
+		t.Helper()
+		users, err := f.s.Users(ctx, f.admin)
+		must(t, err)
+		for _, user := range users {
+			if user.ID == ownerID && user.OrphanedListCount != want {
+				t.Fatalf("orphaned list count = %d, want %d", user.OrphanedListCount, want)
+			}
+		}
+	}
+	hasCount(1)
+	sharing, err := f.s.Sharing(ctx, f.owner, orphan.ID)
+	must(t, err)
+	if sharing.CanEdit || sharing.HasEnabledManager {
+		t.Fatal(sharing)
+	}
+	f.list = orphan
+	item := add(t, f, "Requested item")
+	before := snapshot(t, f)
+	*f.now = f.now.Add(time.Hour)
+	must(t, f.s.SetUser(ctx, f.admin, ownerID, "owner", false, false, []int64{memberID, otherID}))
+	hasCount(0)
+	for _, manager := range []Identity{f.member, f.other} {
+		sharing, err := f.s.Sharing(ctx, manager, orphan.ID)
+		must(t, err)
+		if !sharing.CanEdit || !sharing.HasEnabledManager {
+			t.Fatal(sharing)
+		}
+		view, err := f.s.ListDetail(ctx, manager, orphan.ID, page)
+		must(t, err)
+		if view.Member == nil || view.Owner != nil {
+			t.Fatal("backfill did not grant the viewer view")
+		}
+		_, err = f.s.ListDetail(ctx, manager, archive.ID, page)
+		wantErr(t, err, ErrMissing)
+	}
+	sharing, err = f.s.Sharing(ctx, f.member, managed.ID)
+	must(t, err)
+	if sharing.CanEdit || !sharing.HasEnabledManager {
+		t.Fatal("backfill changed a managed list", sharing)
+	}
+	_, err = f.s.ListDetail(ctx, f.admin, orphan.ID, page)
+	wantErr(t, err, ErrMissing)
+	if snapshot(t, f) != before {
+		t.Fatal("backfill changed owner content or revisions")
+	}
+	must(t, f.s.Claim(ctx, f.other, orphan.ID, item.ID))
+	_, err = f.s.AddSurprise(ctx, f.other, orphan.ID, request("Secret gift"))
+	must(t, err)
+	if snapshot(t, f) != before {
+		t.Fatal("coordination after backfill changed owner responses")
 	}
 }
 

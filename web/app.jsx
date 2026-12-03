@@ -294,7 +294,11 @@ function App() {
                   </form>
                 ) : (
                   <>
-                    <p>Sharing is read only.</p>
+                    <p>
+                      {owner && !body.List.Archived && !sharing.HasEnabledManager
+                        ? "Only a sharing manager can share this list, and none is set."
+                        : "Sharing is read only."}
+                    </p>
                     <ul>
                       {sharing.Access.map((a) => (
                         <li key={a.UserID}>
@@ -660,8 +664,8 @@ function App() {
           <details>
             <summary>Administration</summary>
             <p>
-              Account settings apply to new lists. Administration grants no list
-              access.
+              Default sharing managers apply to new lists and existing active
+              lists that nobody can share. Administration grants no list access.
             </p>
             <button
               onClick={() =>
@@ -714,6 +718,7 @@ function App() {
                 </label>
                 <fieldset>
                   <legend>Default sharing managers for {u.Name}</legend>
+                  <p>Active lists nobody can share: {u.OrphanedListCount}</p>
                   {people
                     .filter((p) => p.ID !== u.ID && p.ID !== me.User.ID)
                     .map((p) => (
