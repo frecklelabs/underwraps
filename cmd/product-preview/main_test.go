@@ -23,6 +23,40 @@ func fixtureCallerToken(t *testing.T) callerToken {
 	return token
 }
 
+func TestPreviewEndpoint(t *testing.T) {
+	for _, test := range []struct {
+		name, listen, host, wantListen, wantHost string
+	}{
+		{name: "default loopback", wantListen: previewAddress, wantHost: previewAddress},
+		{name: "explicit bind", listen: "0.0.0.0:8081", host: "preview.example", wantListen: "0.0.0.0:8081", wantHost: "preview.example"},
+		{name: "listen only", listen: "0.0.0.0:8081"},
+		{name: "host only", host: "preview.example"},
+		{name: "implicit wildcard", listen: ":8081", host: "preview.example"},
+		{name: "listen hostname", listen: "localhost:8081", host: "preview.example"},
+		{name: "listen IPv6", listen: "[::]:8081", host: "preview.example"},
+		{name: "zero port", listen: "0.0.0.0:0", host: "preview.example"},
+		{name: "host port", listen: "0.0.0.0:8081", host: "preview.example:80"},
+		{name: "host IP", listen: "0.0.0.0:8081", host: "127.0.0.1"},
+		{name: "host wildcard", listen: "0.0.0.0:8081", host: "*.example"},
+		{name: "host empty label", listen: "0.0.0.0:8081", host: "preview..example"},
+		{name: "host too long", listen: "0.0.0.0:8081", host: strings.Repeat("a", 64)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			listen, host, err := previewEndpoint(test.listen, test.host)
+			if listen != test.wantListen || host != test.wantHost {
+				t.Fatalf("unexpected endpoint %q, %q", listen, host)
+			}
+			if test.wantListen == "" {
+				if err == nil || err.Error() != "preview listener configuration invalid" {
+					t.Fatal("expected fixed configuration error")
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestParseCallerTokenRejectsInvalidConfiguration(t *testing.T) {
 	valid := string(fixtureCallerToken(t))
 	for name, value := range map[string]string{
@@ -71,7 +105,7 @@ func TestPreviewHandlerRejectsUnauthorizedBeforeReadingBody(t *testing.T) {
 				request.Header.Add("Authorization", header)
 			}
 			response := httptest.NewRecorder()
-			previewHandler(test.token, func(context.Context, string) (productpreview.Preview, error) {
+			previewHandler(previewAddress, test.token, func(context.Context, string) (productpreview.Preview, error) {
 				t.Fatal("unauthorized request reached the fetcher")
 				return productpreview.Preview{}, nil
 			}).ServeHTTP(response, request)
@@ -87,11 +121,17 @@ func TestPreviewHandler(t *testing.T) {
 	token := fixtureCallerToken(t)
 	for _, test := range []struct {
 		name, method, path, body, host, origin, contentType string
+		serviceHost                                         string
+		unauthenticated                                     bool
 		failure                                             error
 		status                                              int
 		calls                                               int
 	}{
 		{name: "preview", calls: 1, status: 200},
+		{name: "service host", host: "preview.example", serviceHost: "preview.example", calls: 1, status: 200},
+		{name: "service host requires bearer", host: "preview.example", serviceHost: "preview.example", unauthenticated: true, status: 401},
+		{name: "service rejects loopback host", serviceHost: "preview.example", status: 404},
+		{name: "service host must match exactly", host: "preview.example:80", serviceHost: "preview.example", status: 404},
 		{name: "destination", calls: 1, failure: productpreview.ErrDestination, status: 400},
 		{name: "busy", calls: 1, failure: productpreview.ErrBusy, status: 503},
 		{name: "upstream", calls: 1, failure: errors.New("private upstream error"), status: 502},
@@ -118,6 +158,9 @@ func TestPreviewHandler(t *testing.T) {
 			if test.host == "" {
 				test.host = previewAddress
 			}
+			if test.serviceHost == "" {
+				test.serviceHost = previewAddress
+			}
 			if test.contentType == "" {
 				test.contentType = "application/json"
 			}
@@ -125,10 +168,12 @@ func TestPreviewHandler(t *testing.T) {
 			request.Host = test.host
 			request.Header.Set("Content-Type", test.contentType)
 			request.Header.Set("Origin", test.origin)
-			request.Header.Set("Authorization", "Bearer "+string(token))
+			if !test.unauthenticated {
+				request.Header.Set("Authorization", "Bearer "+string(token))
+			}
 			calls := 0
 			response := httptest.NewRecorder()
-			previewHandler(token, func(_ context.Context, raw string) (productpreview.Preview, error) {
+			previewHandler(test.serviceHost, token, func(_ context.Context, raw string) (productpreview.Preview, error) {
 				calls++
 				if raw != product {
 					t.Fatal("unexpected URL passed to fetcher")
@@ -156,7 +201,7 @@ func TestPreviewHandlerRejectsWhenBothSlotsOccupied(t *testing.T) {
 	defer cancel()
 	started := make(chan struct{}, 4)
 	release := make(chan struct{})
-	handler := previewHandler(token, func(ctx context.Context, _ string) (productpreview.Preview, error) {
+	handler := previewHandler(previewAddress, token, func(ctx context.Context, _ string) (productpreview.Preview, error) {
 		started <- struct{}{}
 		select {
 		case <-ctx.Done():
