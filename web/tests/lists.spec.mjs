@@ -1,32 +1,44 @@
 import { test, expect } from "@playwright/test";
-import { spawn } from "node:child_process";
-let fixture, url;
-test.beforeEach(async () => {
+import { execFile, spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+const exec = promisify(execFile);
+let fixture, url, fixtureDir;
+test.beforeEach(async ({}, info) => {
   test.setTimeout(120000);
-  fixture = spawn(
-    "go",
-    [
-      "test",
-      "./internal/server",
-      "-run",
-      "^TestBrowserFixture$",
-      "-v",
-      "-count=1",
-    ],
-    {
-      cwd: "..",
-      env: { ...process.env, UW_BROWSER_FIXTURE: "1" },
-      detached: true,
-    },
-  );
+  const legacyOrder = info.title.startsWith("Migrated");
+  let command = "go";
+  let args = ["test", "./internal/server", "-run", "^TestBrowserFixture$", "-v", "-count=1"];
+  if (legacyOrder) {
+    fixtureDir = await mkdtemp(join(tmpdir(), "underwraps-browser-"));
+    command = join(fixtureDir, "fixture.test");
+    await exec("go", ["test", "-c", "-o", command, "./internal/server"], { cwd: ".." });
+    args = ["-test.run", "^TestBrowserFixture$", "-test.v"];
+  }
+  fixture = spawn(command, args, {
+    cwd: "..",
+    env: { ...process.env, UW_BROWSER_FIXTURE: "1", UW_BROWSER_LEGACY_ORDER: legacyOrder ? "1" : "0" },
+    detached: true,
+  });
   url = await new Promise((resolve, reject) => {
     let out = "";
+    let seeding = false;
     const timer = setTimeout(
       () => reject(Error("fixture startup timed out: " + out)),
       90000,
     );
     fixture.stdout.on("data", (chunk) => {
       out += chunk;
+      const legacy = out.match(/FIXTURE_LEGACY=(https:\/\/\S+) ([^\n]+)\n/);
+      if (legacy && !seeding) {
+        seeding = true;
+        exec("go", ["test", "./internal/data", "-run", "^TestOrderMigration$", "-count=1"], {
+          cwd: "..",
+          env: { ...process.env, UW_TEST_LEGACY_ISSUER: legacy[1], UW_TEST_LEGACY_COPY: legacy[2] },
+        }).then(() => fixture.stdin.end("ready\n"), reject);
+      }
       const m = out.match(/FIXTURE_URL=(https:\/\/\S+)/);
       if (m) {
         clearTimeout(timer);
@@ -40,12 +52,14 @@ test.beforeEach(async () => {
     });
   });
 });
-test.afterEach(() => {
+test.afterEach(async () => {
   if (fixture?.pid) {
     try {
       process.kill(-fixture.pid, "SIGTERM");
     } catch {}
   }
+  if (fixtureDir) await rm(fixtureDir, { recursive: true, force: true });
+  fixtureDir = undefined;
 });
 async function login(page, name) {
   await page.goto(url);
@@ -55,11 +69,11 @@ async function login(page, name) {
     page.getByRole("heading", { name: "Wish lists", exact: true }),
   ).toBeVisible();
 }
-async function add(page, name, priority = 0, price = "$12") {
+async function add(page, name, price = "$12") {
   await page.getByRole("button", { name: "Add item", exact: true }).click();
   const form = page.getByRole("form", { name: "Item details" });
   await form.getByLabel("Name", { exact: true }).fill(name);
-  await form.getByLabel("Priority", { exact: true }).fill(String(priority));
+  await expect(form.getByLabel("Priority", { exact: true })).toHaveCount(0);
   await form
     .getByLabel("Link", { exact: true })
     .fill("https://shop.example.invalid/item");
@@ -74,6 +88,50 @@ async function add(page, name, priority = 0, price = "$12") {
 function selected(page) {
   return page.getByRole("region", { name: "Selected list", exact: true });
 }
+test("Migrated requests retain order and only the owner can drag them", async ({ browser }) => {
+  const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true, hasTouch: true, viewport: { width: 390, height: 844 } });
+  const viewerContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const owner = await ownerContext.newPage();
+    const viewer = await viewerContext.newPage();
+    await login(owner, "Owner");
+    await open(owner, "Legacy ordering");
+    const rows = selected(owner).getByRole("article");
+    const expectOrder = async (names) => {
+      await expect.poll(() => rows.evaluateAll((elements) => elements.map((element) => element.getAttribute("aria-label")))).toEqual(names);
+    };
+    await expectOrder(["Top wish", "First in tie", "Second in tie", "Last wish"]);
+    await expect(selected(owner)).not.toContainText(/Bought by|Hidden wish|Priority/);
+    const handle = await rows.nth(2).locator(".order-handle").boundingBox();
+    const first = await rows.first().boundingBox();
+    await owner.mouse.move(handle.x + 24, handle.y + 24);
+    await owner.mouse.down();
+    await owner.mouse.move(first.x + 90, first.y + 8, { steps: 8 });
+    await owner.mouse.up();
+    await expectOrder(["Second in tie", "Top wish", "First in tie", "Last wish"]);
+
+    const firstHandle = await rows.first().locator(".order-handle").boundingBox();
+    const secondRow = await rows.nth(1).boundingBox();
+    const touch = await ownerContext.newCDPSession(owner);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: firstHandle.x + 24, y: firstHandle.y + 24 }] });
+    await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: secondRow.x + 90, y: secondRow.y + secondRow.height - 5 }] });
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expectOrder(["Top wish", "Second in tie", "First in tie", "Last wish"]);
+    await owner.reload();
+    await expectOrder(["Top wish", "Second in tie", "First in tie", "Last wish"]);
+
+    await login(viewer, "Second");
+    await open(viewer, "Legacy ordering");
+    await expect(selected(viewer).locator(".order-handle")).toHaveCount(0);
+    await expect(selected(viewer).getByRole("article").first()).toHaveAttribute("aria-label", "Top wish");
+    await expect(selected(viewer)).toContainText("Bought by Second");
+    await expect(selected(viewer)).toContainText("Hidden wish");
+    await expect(selected(owner)).not.toContainText(/Bought by|Hidden wish|Priority/);
+  } finally {
+    await ownerContext.close();
+    await viewerContext.close();
+  }
+});
 async function open(page, name) {
   if (!new URL(page.url()).searchParams.has("list")) {
     await page
@@ -128,7 +186,7 @@ test("long unbroken content wraps in both phone caller views", async ({
       .getByRole("button", { name: "Create list", exact: true })
       .click();
     await open(owner, listName);
-    await add(owner, itemName, 0, price);
+    await add(owner, itemName, price);
     await expect(
       owner.getByRole("article", { name: itemName, exact: true }),
     ).toContainText(price);
@@ -188,8 +246,8 @@ test.describe("desktop wish list", () => {
     await expect(page).toHaveURL(/\?list=\d+$/);
     const deepLink = page.url();
     const names = ["First gift", "Second gift", "Third gift"];
-    for (const [index, name] of names.entries()) {
-      await add(page, name, 3 - index);
+    for (const name of names) {
+      await add(page, name);
     }
 
     await page.goto(deepLink);
@@ -283,10 +341,10 @@ test("phone owner and second person preserve secrecy through coordination and ar
   await expandItem(owner, "Top wish");
   await owner
     .getByRole("button", {
-      name: "Increase priority for Top wish",
+      name: "Move up: Top wish",
       exact: true,
     })
-    .click();
+    .press("Enter");
   await expect(selected(owner).getByRole("article").first()).toHaveAttribute(
     "aria-label",
     "Top wish",

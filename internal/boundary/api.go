@@ -35,6 +35,7 @@ var operations = map[string]bool{
 	`func (s *Store) Register(ctx context.Context, v Identity, name string) (User, error)`:                                                true,
 	`func (s *Store) Users(ctx context.Context, v Identity) ([]User, error)`:                                                              true,
 	`func (s *Store) SetUser(ctx context.Context, v Identity, id int64, name string, disabled, canShareOwn bool, managers []int64) error`: true,
+	`func (s *Store) MoveRequest(ctx context.Context, caller Identity, list, item, target int64, after bool) error`:                       true,
 }
 
 type definition struct {

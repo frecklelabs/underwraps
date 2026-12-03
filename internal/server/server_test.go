@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -161,7 +162,15 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newIssuer(t)
 	advance := &atomic.Bool{}
-	store, e := data.Open(data.Config{Path: t.TempDir() + "/app.sqlite", Timezone: "UTC", Clock: func() time.Time {
+	path := filepath.Join(t.TempDir(), "app.sqlite")
+	if os.Getenv("UW_BROWSER_LEGACY_ORDER") == "1" {
+		fmt.Printf("FIXTURE_LEGACY=%s %s\n", f.server.URL, path)
+		var ready string
+		if _, err := fmt.Fscan(os.Stdin, &ready); err != nil || ready != "ready" {
+			t.Fatalf("legacy copy unavailable: %v", err)
+		}
+	}
+	store, e := data.Open(data.Config{Path: path, Timezone: "UTC", Clock: func() time.Time {
 		if advance.Load() {
 			return time.Now().AddDate(0, 0, 10)
 		}
@@ -409,6 +418,11 @@ func TestHTTPMCPCompleteOwnerSecrecy(t *testing.T) {
 	raw := f.http(t, cookie, csrf, "add_request", map[string]any{"list": list.ID, "request": data.Request{Name: "Requested", Quantity: 1, Priority: 2}}, 200)
 	var item struct{ ID string }
 	_ = json.Unmarshal(raw, &item)
+	var target struct{ ID string }
+	raw = f.http(t, cookie, csrf, "add_request", map[string]any{"list": list.ID, "request": data.Request{Name: "Another request", Quantity: 1}}, 200)
+	_ = json.Unmarshal(raw, &target)
+	move := map[string]any{"list": list.ID, "item": item.ID, "target": target.ID, "after": true}
+	beforeMove := f.mcp(t, ownerToken, "move_request", move, 200)
 	for _, op := range []string{"lists", "detail", "deleted"} {
 		a := args
 		if op == "lists" {
@@ -436,6 +450,18 @@ func TestHTTPMCPCompleteOwnerSecrecy(t *testing.T) {
 	if !bytes.Contains(detail, []byte(`"BuyerName":"Owner"`)) && !bytes.Contains(detail, []byte(`"BuyerName":"Second"`)) {
 		t.Fatal("member missing buyer")
 	}
+	f.http(t, secondCookie, secondCSRF, "move_request", move, 404)
+	if denied := f.mcp(t, secondToken, "move_request", move, 200); !bytes.Contains(denied, []byte(`"isError":true`)) {
+		t.Fatalf("viewer reordered via MCP: %s", denied)
+	}
+	move["after"] = false
+	if out := f.http(t, cookie, csrf, "move_request", move, 200); string(out) != "{}" {
+		t.Fatalf("move returned more than acknowledgment: %s", out)
+	}
+	move["after"] = true
+	if afterMove := f.mcp(t, ownerToken, "move_request", move, 200); !bytes.Equal(beforeMove, afterMove) {
+		t.Fatalf("hidden activity changed move response: %s vs %s", beforeMove, afterMove)
+	}
 	for _, op := range []string{"delete_request", "restore_request"} {
 		out := f.http(t, cookie, csrf, op, map[string]any{"list": list.ID, "item": item.ID}, 200)
 		for _, hidden := range []string{"Buyer", "Surprise", "Creator", "HIDDEN"} {
@@ -459,9 +485,62 @@ func TestHTTPMCPCompleteOwnerSecrecy(t *testing.T) {
 		}
 	}
 	f.http(t, cookie, csrf, "delete_request", map[string]any{"list": list.ID, "item": item.ID}, 409)
+	f.http(t, cookie, csrf, "move_request", move, 409)
 	denied := f.mcp(t, secondToken, "claim", map[string]any{"list": list.ID, "item": item.ID}, 200)
 	if !bytes.Contains(denied, []byte("list is archived")) {
 		t.Fatal("archive mutable over MCP")
+	}
+}
+
+func TestHTTPMCPMemberDetailIgnoresInvisibleRemoval(t *testing.T) {
+	f := newFixture(t)
+	ownerCookie, ownerCSRF := f.login(t, "owner")
+	memberCookie, memberCSRF := f.login(t, "second")
+	memberToken := f.issuer.sign(t, f.issuer.claims("second", "mcp"))
+	readID := func(raw []byte) string {
+		var value struct{ ID string }
+		if err := json.Unmarshal(raw, &value); err != nil || value.ID == "" {
+			t.Fatalf("missing fixture ID: %s (%v)", raw, err)
+		}
+		return value.ID
+	}
+	list := readID(f.http(t, ownerCookie, ownerCSRF, "create_list", map[string]any{
+		"name": "Fixture occasion", "date": time.Now().AddDate(0, 0, 2).Format("2006-01-02"),
+	}, 200))
+	add := func(name string) string {
+		return readID(f.http(t, ownerCookie, ownerCSRF, "add_request", map[string]any{
+			"list": list, "request": data.Request{Name: name, Quantity: 1},
+		}, 200))
+	}
+	first, second := add("First request"), add("Second request")
+	queries := []map[string]any{{"list": list}, {"list": list, "offset": 1, "limit": 1}}
+	type responsePair struct{ http, mcp []byte }
+	detail := func(args map[string]any) responsePair {
+		return responsePair{
+			f.http(t, memberCookie, memberCSRF, "detail", args, 200),
+			f.mcp(t, memberToken, "detail", args, 200),
+		}
+	}
+	baseline := []responsePair{detail(queries[0]), detail(queries[1])}
+	var page struct {
+		Member struct {
+			Items []struct {
+				ID       string
+				Priority int
+			}
+		}
+	}
+	if err := json.Unmarshal(baseline[1].http, &page); err != nil || len(page.Member.Items) != 1 || page.Member.Items[0].ID != second || page.Member.Items[0].Priority != 2 {
+		t.Fatalf("second page does not retain its global visible position: %s (%v)", baseline[1].http, err)
+	}
+	hidden := add("Removed request")
+	f.http(t, ownerCookie, ownerCSRF, "move_request", map[string]any{"list": list, "item": hidden, "target": first}, 200)
+	f.http(t, ownerCookie, ownerCSRF, "delete_request", map[string]any{"list": list, "item": hidden}, 200)
+	for index, args := range queries {
+		after := detail(args)
+		if !bytes.Equal(baseline[index].http, after.http) || !bytes.Equal(baseline[index].mcp, after.mcp) {
+			t.Fatalf("invisible removal changed member detail for %v\nHTTP: %s\n%s\nMCP: %s\n%s", args, baseline[index].http, after.http, baseline[index].mcp, after.mcp)
+		}
 	}
 }
 

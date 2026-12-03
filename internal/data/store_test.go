@@ -219,12 +219,14 @@ func TestOwnerDifferential(t *testing.T) {
 	must(t, err)
 	restoredBought, err := f.s.RestoreRequest(ctx, f.owner, f.list.ID, b.ID)
 	must(t, err)
-	// IDs/names/creation are original-request fields, not coordination. Both edits
+	// IDs/names/positions are original-request fields, not coordination. Both edits
 	// advance only their own request revisions with the same clock.
 	unbought.ID = bought.ID
 	unbought.Name = bought.Name
+	unbought.Priority = bought.Priority
 	restored.ID = restoredBought.ID
 	restored.Name = restoredBought.Name
+	restored.Priority = restoredBought.Priority
 	if !reflect.DeepEqual(unbought, bought) || !reflect.DeepEqual(restored, restoredBought) {
 		t.Fatal("mutation response discloses bought state")
 	}
@@ -401,6 +403,8 @@ func TestCrossListAndPagination(t *testing.T) {
 	k, err := f.s.AddRequest(ctx, f.outsider, foreign.ID, request("foreign"))
 	must(t, err)
 	for _, id := range []int64{k.ID, 999} {
+		wantErr(t, f.s.MoveRequest(ctx, f.owner, f.list.ID, i.ID, id, false), ErrMissing)
+		wantErr(t, f.s.MoveRequest(ctx, f.owner, f.list.ID, id, i.ID, false), ErrMissing)
 		_, err = f.s.UpdateRequest(ctx, f.owner, f.list.ID, id, request("x"))
 		wantErr(t, err, ErrMissing)
 		_, err = f.s.DeleteRequest(ctx, f.owner, f.list.ID, id)
@@ -410,7 +414,7 @@ func TestCrossListAndPagination(t *testing.T) {
 		wantErr(t, f.s.Claim(ctx, f.member, f.list.ID, id), ErrMissing)
 	}
 	for _, v := range []Identity{f.owner, f.member} {
-		for n, id := range []int64{j.ID, i.ID} {
+		for n, id := range []int64{i.ID, j.ID} {
 			view, err := f.s.ListDetail(ctx, v, f.list.ID, Page{Offset: n, Limit: 1})
 			must(t, err)
 			if view.Owner != nil {
@@ -445,7 +449,7 @@ func TestPersistenceAndMigration(t *testing.T) {
 	if view.Owner.Items[0].ID != i.ID {
 		t.Fatal("lost record")
 	}
-	_, err = s.db.Exec("PRAGMA user_version=3")
+	_, err = s.db.Exec("PRAGMA user_version=4")
 	must(t, err)
 	_, err = Open(Config{Path: f.path, Timezone: "America/Chicago", Clock: time.Now})
 	if err == nil {
@@ -484,6 +488,11 @@ func TestOwnerDifferentialWorlds(t *testing.T) {
 		if snapshot(t, worlds[0]) != snapshot(t, worlds[1]) {
 			t.Fatal("owner worlds differ")
 		}
+	}
+	compare()
+	for _, world := range worlds {
+		must(t, world.s.MoveRequest(ctx, world.owner, world.list.ID, j.ID, i.ID, false))
+		wantErr(t, world.s.MoveRequest(ctx, world.owner, world.list.ID, i.ID, hidden, false), ErrMissing)
 	}
 	compare()
 	for _, fn := range []func(*fixture) (OwnerItem, error){

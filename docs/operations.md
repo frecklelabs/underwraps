@@ -20,27 +20,34 @@ America/Chicago midnight boundary. The Go binary embeds the IANA timezone data.
 
 ## Schema and rollback
 
-The current schema is version 2 (`PRAGMA user_version`). Initialization runs
-v1 then v2 in one transaction; upgrading v1 runs v2 transactionally. Reopening v2
-is a no-op and newer schemas are refused. The upgrade adds fail-closed user
-settings, per-list access and default managers, and drops group sharing tables.
+The current schema is version 3 (`PRAGMA user_version`). Initialization and
+upgrades apply all missing versions in one transaction. Reopening v3 is a no-op;
+newer schemas are refused. Version 2 adds fail-closed user settings, per-list
+access and default managers, and drops group sharing tables.
 Legacy group grants are **not** expanded into people grants: that would retain
 unsafe sibling visibility. Owners retain access; lists, requested items, claims,
 and coordination history remain intact. A real v1 fixture verifies this behavior.
-No deployment exists before this milestone; any future upgrade with real data
-must follow the backup procedure below and explicitly regrant access.
 
-Before any future migration, stop the single writer, copy the **whole database
-and any journal/WAL companions** into a private protected backup, and verify it
-opens and passes an integrity check using a controlled recovery tool inside the
-data boundary. Never upload backups or real content to this repository. Rehearse
-recovery on a synthetic copy first. This milestone has no production data and
-no backup/recovery endpoint.
+Version 3 converts request priorities to one-based positions per list, using the
+previous higher-priority-first, then ascending item-ID order. Removed requests
+retain a place so restoring one preserves its relative position. Surprises and
+claims never participate. The migration does not change list/item timestamps,
+revisions, IDs, grants, or coordination. A synthetic copy of a v2 database with
+tied priorities, claims, a removed request, and a surprise is upgraded, checked
+for integrity, reopened, and exercised in the browser. The original stays v2.
+
+Before allowing a v3 image to deploy, stop the v2 writer and preserve a private
+pre-migration backup of the **whole database and any journal/WAL companions**.
+Verify the backup on a separate recovery copy using a controlled tool inside the
+data boundary. Record the prior image digest, configuration, backup identity and
+schema version together. Do not use the live DB to rehearse migration or
+recovery, and never upload backups or real content to this repository.
 
 For binary-only rollback on compatible schema, stop the writer and restore the
 previous image digest. For incompatible migration rollback, keep the current
 database intact, restore the pre-migration backup into a separate directory,
-and start the prior binary against that copy. Verify identity/per-list access,
+and start the recorded v2 binary against that copy. A v2 binary refuses v3;
+do not change `user_version` to work around that check. Verify identity/per-list access,
 owner secrecy, buyer coordination, read-only archives and persistence before
 switching traffic. Restoring an older snapshot loses later writes; obtain the
 owner's decision before any destructive recovery. There are no automatic down

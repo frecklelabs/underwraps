@@ -22,6 +22,8 @@ type accessArgument struct {
 type arguments struct {
 	List            string           `json:"list,omitempty"`
 	Item            string           `json:"item,omitempty"`
+	Target          string           `json:"target,omitempty"`
+	After           bool             `json:"after,omitempty"`
 	Name            string           `json:"name,omitempty"`
 	Date            string           `json:"date,omitempty"`
 	Access          []accessArgument `json:"access,omitempty"`
@@ -35,7 +37,7 @@ type arguments struct {
 	Disabled        bool             `json:"disabled,omitempty"`
 }
 
-var operationNames = []string{"lists", "detail", "deleted", "create_list", "update_list", "add_request", "update_request", "delete_request", "restore_request", "add_surprise", "claim", "release_claim", "delete_surprise", "users", "set_user", "people", "sharing", "set_sharing"}
+var operationNames = []string{"lists", "detail", "deleted", "create_list", "update_list", "add_request", "update_request", "delete_request", "restore_request", "move_request", "add_surprise", "claim", "release_claim", "delete_surprise", "users", "set_user", "people", "sharing", "set_sharing"}
 
 func decode(raw []byte, a *arguments) error {
 	if len(raw) == 0 {
@@ -66,7 +68,7 @@ func safeURL(raw string) bool {
 	return e == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && u.User == nil && !strings.ContainsAny(raw, "\r\n\x00")
 }
 func validRequest(r data.Request) bool {
-	return len(r.Name) <= 300 && len(r.Link) <= 2048 && len(r.Image) <= 2048 && len(r.Note) <= 10000 && len(r.Price) <= 100 && r.Priority <= 1000000 && safeURL(r.Link) && safeURL(r.Image)
+	return len(r.Name) <= 300 && len(r.Link) <= 2048 && len(r.Image) <= 2048 && len(r.Note) <= 10000 && len(r.Price) <= 100 && safeURL(r.Link) && safeURL(r.Image)
 }
 func (s *Server) operate(ctx context.Context, p principal, op string, a arguments) (any, error) {
 	if (op == "users" || op == "set_user") && !p.Admin {
@@ -113,6 +115,8 @@ func (s *Server) operate(ctx context.Context, p principal, op string, a argument
 		return s.store.DeleteRequest(ctx, v, list, item)
 	case "restore_request":
 		return s.store.RestoreRequest(ctx, v, list, item)
+	case "move_request":
+		return struct{}{}, s.store.MoveRequest(ctx, v, list, item, id(a.Target), a.After)
 	case "claim":
 		err = s.store.Claim(ctx, v, list, item)
 	case "release_claim":

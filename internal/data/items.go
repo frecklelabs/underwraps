@@ -17,7 +17,7 @@ func newID() (int64, error) {
 	return int64(binary.BigEndian.Uint64(b[:]) & 0x7fffffffffffffff), nil
 }
 func validRequest(r Request) bool {
-	return strings.TrimSpace(r.Name) != "" && r.Quantity > 0 && r.Priority >= 0
+	return strings.TrimSpace(r.Name) != "" && r.Quantity > 0
 }
 func (s *Store) AddRequest(ctx context.Context, v Identity, list int64, r Request) (OwnerItem, error) {
 	s.mu.Lock()
@@ -50,7 +50,9 @@ func (s *Store) insert(ctx context.Context, list, u int64, r Request, surprise b
 		return OwnerItem{}, err
 	}
 	now := s.now()
-	_, err = s.db.ExecContext(ctx, `INSERT INTO items(id,list_id,creator_id,surprise,name,link,price,note,image,quantity,priority,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, list, u, surprise, r.Name, r.Link, r.Price, r.Note, r.Image, r.Quantity, r.Priority, now, now)
+	err = s.db.QueryRowContext(ctx, `INSERT INTO items(id,list_id,creator_id,surprise,name,link,price,note,image,quantity,priority,created,updated)
+VALUES(?,?,?,?,?,?,?,?,?,?,CASE WHEN ? THEN 0 ELSE (SELECT COALESCE(MAX(priority),0)+1 FROM items WHERE list_id=? AND surprise=0) END,?,?)
+RETURNING priority`, id, list, u, surprise, r.Name, r.Link, r.Price, r.Note, r.Image, r.Quantity, surprise, list, now, now).Scan(&r.Priority)
 	if err != nil {
 		return OwnerItem{}, err
 	}
@@ -81,10 +83,11 @@ func (s *Store) UpdateRequest(ctx context.Context, v Identity, list, id int64, r
 		return OwnerItem{}, ErrInvalid
 	}
 	now := s.now()
-	_, err = s.db.ExecContext(ctx, `UPDATE items SET name=?,link=?,price=?,note=?,image=?,quantity=?,priority=?,updated=?,revision=revision+1 WHERE id=?`, r.Name, r.Link, r.Price, r.Note, r.Image, r.Quantity, r.Priority, now, id)
+	_, err = s.db.ExecContext(ctx, `UPDATE items SET name=?,link=?,price=?,note=?,image=?,quantity=?,updated=?,revision=revision+1 WHERE id=?`, r.Name, r.Link, r.Price, r.Note, r.Image, r.Quantity, now, id)
 	if err != nil {
 		return OwnerItem{}, err
 	}
+	r.Priority = i.Priority
 	i.Request = r
 	i.UpdatedAt = now
 	i.Revision++

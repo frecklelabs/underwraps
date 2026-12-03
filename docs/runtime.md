@@ -94,7 +94,7 @@ and mutations use the same caller-scoped operations. Owner DTOs remain unchanged
 All wire IDs are decimal strings, including `DefaultManagers` and access `UserID`.
 
 Operations: `lists`, `detail`, `deleted`, `create_list`, `update_list`,
-`add_request`, `update_request`, `delete_request`, `restore_request`,
+`add_request`, `update_request`, `delete_request`, `restore_request`, `move_request`,
 `add_surprise`, `claim`, `release_claim`, `delete_surprise`, `users`, `set_user`,
 `people`, `sharing`, `set_sharing`. MCP and HTTP use these same names.
 Group operations and group arguments have been removed. Unknown fields,
@@ -105,6 +105,12 @@ owner or viewer results; `set_*` operations return an empty object.
 - `create_list`: `name`, `date` (YYYY-MM-DD); seeds active managers from the
   owner's default settings, excluding disabled managers.
 - `update_list`: `list`, `name`, `date`; changes only owner list metadata.
+- `move_request`: `list`, `item`, `target` (decimal string IDs), and optional
+  `after` (default `false`). An active-list owner moves a request before or
+  after another active request in that list. Missing, deleted, surprise and
+  foreign request IDs are not found. Success is `{}`; read `detail` to see the
+  new order. The move never returns coordination data or changes timestamps
+  or revisions.
 - `people`: no arguments; display-name picker for signed-in people.
 - `sharing`: `list`; returns `Access: [{UserID, Role}]`, `CanEdit`, and `HasEnabledManager`.
 - `set_sharing`: `list`, `access: [{user: "ID", role: "viewer"|"manager"}]`;
@@ -121,6 +127,12 @@ owner or viewer results; `set_*` operations return an empty object.
 
 Other arguments: `list`, `item`, `user` IDs; `request` with
 `Name/Link/Price/Note/Image/Quantity/Priority`; `archived`, `offset`, `limit`.
+`Priority` is kept on the wire for compatibility. On owner reads it is the
+one-based stored request position (smaller means earlier; removed requests can
+occupy slots). For members it is the one-based position among visible requests
+across all pages, including visible owner-removed requests, or zero for a
+surprise added by a member. Omit it on writes; values sent by older clients are
+accepted but ignored. Adding a request appends it and editing it keeps its place.
 There is no operation exposing purchase history to list owners or admins.
 
 Archives are calculated in M1 from the configured timezone on each operation.

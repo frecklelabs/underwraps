@@ -154,10 +154,10 @@ func toolError(message string) *mcp.CallToolResult {
 func toolSchema() any {
 	// Strict decoding also rejects unknown identity arguments when a client skips schema validation.
 	props := map[string]any{}
-	for _, k := range []string{"list", "item", "name", "date", "user"} {
+	for _, k := range []string{"list", "item", "target", "name", "date", "user"} {
 		props[k] = map[string]string{"type": "string"}
 	}
-	for _, k := range []string{"archived", "disabled", "can_share_own"} {
+	for _, k := range []string{"archived", "disabled", "can_share_own", "after"} {
 		props[k] = map[string]string{"type": "boolean"}
 	}
 	for _, k := range []string{"offset", "limit"} {
