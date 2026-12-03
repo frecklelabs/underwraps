@@ -57,6 +57,7 @@ type OwnerItem struct {
 }
 type ViewerItem struct {
 	OwnerItem
+	Rank           int `json:",omitempty"`
 	CreatorID      int64
 	BuyerName      string
 	Surprise       bool
@@ -81,11 +82,14 @@ type OwnerView struct {
 	Limit  int
 }
 type MemberView struct {
-	List   List
-	Items  []ViewerItem
-	Count  int
-	Offset int
-	Limit  int
+	List          List
+	Items         []ViewerItem
+	Count         int
+	RankedCount   int
+	BoughtCount   int
+	MatchingCount int
+	Offset        int
+	Limit         int
 }
 
 // Exactly one branch is populated. Owner serialization contains no member fields.
@@ -100,6 +104,7 @@ type Summary struct {
 type Page struct {
 	Offset int
 	Limit  int
+	Filter string
 }
 
 // Person exposes only picker metadata, never identities or content.

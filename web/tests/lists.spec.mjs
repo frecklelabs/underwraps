@@ -69,7 +69,7 @@ async function login(page, name) {
     page.getByRole("heading", { name: "Wish lists", exact: true }),
   ).toBeVisible();
 }
-async function add(page, name, price = "$12") {
+async function add(page, name, price = "$12", quantity = 1) {
   await page.getByRole("button", { name: "Add item", exact: true }).click();
   const form = page.getByRole("form", { name: "Item details" });
   await form.getByLabel("Name", { exact: true }).fill(name);
@@ -78,12 +78,13 @@ async function add(page, name, price = "$12") {
     .getByLabel("Link", { exact: true })
     .fill("https://shop.example.invalid/item");
   await form.getByLabel("Price", { exact: true }).fill(price);
+  await form.getByLabel("Quantity", { exact: true }).fill(String(quantity));
   await form.getByLabel("Note", { exact: true }).fill("Manual fixture fields");
   await form
     .getByLabel("Image", { exact: true })
     .fill("https://images.example.invalid/item.png");
   await form.getByRole("button", { name: "Save item", exact: true }).click();
-  await expect(page.getByRole("article", { name })).toBeVisible();
+  await expect(form).toHaveCount(0);
 }
 function selected(page) {
   return page.getByRole("region", { name: "Selected list", exact: true });
@@ -124,7 +125,7 @@ test("Migrated requests retain order and only the owner can drag them", async ({
     await open(viewer, "Legacy ordering");
     await expect(selected(viewer).locator(".order-handle")).toHaveCount(0);
     await expect(selected(viewer).getByRole("article").first()).toHaveAttribute("aria-label", "Top wish");
-    await expect(selected(viewer)).toContainText("Bought by Second");
+    await expect(selected(viewer)).toContainText("Bought by you");
     await expect(selected(viewer)).toContainText("Hidden wish");
     await expect(selected(owner)).not.toContainText(/Bought by|Hidden wish|Priority/);
   } finally {
@@ -146,7 +147,7 @@ async function open(page, name) {
 async function expandItem(page, name) {
   await page
     .getByRole("article", { name, exact: true })
-    .locator("summary")
+    .locator("summary .item-title > :first-child")
     .click();
 }
 async function openSharing(page) {
@@ -208,9 +209,10 @@ test("long unbroken content wraps in both phone caller views", async ({
       const item = page.getByRole("article", { name: itemName, exact: true });
       await expect(item.getByText(itemName, { exact: true })).toBeVisible();
       await expect(item).toContainText(price);
-      await expect(item.getByText("Manual fixture fields")).toBeHidden();
+      await expect(item.locator(".item-meta")).toHaveText("Manual fixture fields");
+      await expect(item.locator(".item-extra").getByText("Manual fixture fields")).toBeHidden();
       await expandItem(page, itemName);
-      await expect(item.getByText("Manual fixture fields")).toBeVisible();
+      await expect(item.locator(".item-extra").getByText("Manual fixture fields")).toBeVisible();
       await expect
         .poll(() =>
           page.evaluate(
@@ -229,53 +231,113 @@ test("long unbroken content wraps in both phone caller views", async ({
   }
 });
 
-test.describe("desktop wish list", () => {
-  test.use({ viewport: { width: 1440, height: 900 } });
+test("ranks gifts in one column and filters without renumbering at both widths", async ({ page, browser }) => {
+  await login(page, "Owner");
+  await page.getByText("Create a list", { exact: true }).click();
+  await page.getByLabel("List name", { exact: true }).fill("Birthday");
+  const future = new Date();
+  future.setUTCDate(future.getUTCDate() + 2);
+  await page
+    .getByLabel("Occasion date", { exact: true })
+    .fill(future.toISOString().slice(0, 10));
+  await page.getByRole("button", { name: "Create list", exact: true }).click();
+  await open(page, "Birthday");
+  await expect(page).toHaveURL(/\?list=\d+$/);
+  const deepLink = page.url();
+  const names = ["Headphones", "Bike helmet", "Building set", "Art markers", "Hoodie"];
+  for (const [index, name] of names.entries()) {
+    await add(page, name, "$12", index === 2 ? 2 : 1);
+    if (index === 2) {
+      await expect(selected(page).getByRole("region", { name: "Most wanted" }).getByRole("article")).toHaveCount(3);
+      await expect(selected(page).getByRole("region", { name: "Also on the list" })).toHaveCount(0);
+    }
+  }
 
-  test("uses two capped columns on the dedicated list page", async ({ page }) => {
-    await login(page, "Owner");
-    await page.getByText("Create a list", { exact: true }).click();
-    await page.getByLabel("List name", { exact: true }).fill("Desktop gifts");
-    const future = new Date();
-    future.setUTCDate(future.getUTCDate() + 2);
-    await page
-      .getByLabel("Occasion date", { exact: true })
-      .fill(future.toISOString().slice(0, 10));
-    await page.getByRole("button", { name: "Create list", exact: true }).click();
-    await open(page, "Desktop gifts");
-    await expect(page).toHaveURL(/\?list=\d+$/);
-    const deepLink = page.url();
-    const names = ["First gift", "Second gift", "Third gift"];
-    for (const name of names) {
-      await add(page, name);
+  await page.goto(deepLink);
+  await expect(
+    page.getByRole("region", { name: "Lists", exact: true }),
+  ).toHaveCount(0);
+  const memberContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const member = await memberContext.newPage();
+    await login(member, "Second");
+    await member.goto(deepLink);
+    const hoodie = selected(member).getByRole("article", { name: "Hoodie" });
+    for (const width of [390, 1440]) {
+      for (const view of [page, member]) {
+        await view.setViewportSize({ width, height: 900 });
+        const list = selected(view);
+        const rows = list.getByRole("article");
+        await expect(rows).toHaveCount(5);
+        for (const [index, name] of names.entries()) {
+          await expect(rows.nth(index)).toHaveAttribute("aria-label", name);
+        }
+        const boxes = await Promise.all((await rows.all()).map((row) => row.boundingBox()));
+        for (const [index, box] of boxes.entries()) {
+          expect(box.x).toBe(boxes[0].x);
+          if (index > 0) expect(box.y).toBeGreaterThan(boxes[index - 1].y);
+        }
+        expect((await list.boundingBox()).width).toBeLessThanOrEqual(720);
+        await expect(list.getByRole("region", { name: "Most wanted" }).getByRole("article")).toHaveCount(3);
+        await expect(list.getByRole("region", { name: "Also on the list" }).getByRole("article")).toHaveCount(2);
+        await expect(list.getByRole("article", { name: "Building set" }).locator(".item-meta"))
+          .toHaveText("Wants 2 · Manual fixture fields");
+      }
+      const filters = member.getByRole("group", { name: "Filter gifts" });
+      await filters.getByRole("button", { name: "Bought", exact: true }).click();
+      await expect(member.getByText("Nothing here with this filter.")).toBeVisible();
+      await filters.getByRole("button", { name: "Still available" }).click();
+      await expect(hoodie.locator(".order-status")).toHaveText("5 of 5");
+      await hoodie.getByRole("button", { name: "Mark bought" }).click();
+      await expect(hoodie).toHaveCount(0);
+      await filters.getByRole("button", { name: "Bought", exact: true }).click();
+      await expect(filters.getByRole("button", { name: "Bought", exact: true })).toHaveAttribute("aria-pressed", "true");
+      await expect(selected(member).getByRole("article")).toHaveCount(1);
+      await expect(hoodie.locator(".order-status")).toHaveText("5 of 5");
+      await expect(hoodie.locator("s")).toHaveText("Hoodie");
+      await expect(hoodie.getByText("Bought by you")).toBeVisible();
+      await expect(selected(member)).toContainText("1 of 5 bought");
+      await page.reload();
+      await expect(selected(page)).toContainText("Your list");
+      await expect(selected(page)).not.toContainText(/bought|surprise/i);
+      await expect(selected(page).locator(".gift-filters, .bought-pill, s")).toHaveCount(0);
+      await expandItem(member, "Hoodie");
+      await hoodie.getByRole("button", { name: "Release claim" }).click();
+      await expect(hoodie).toHaveCount(0);
+      await filters.getByRole("button", { name: "All", exact: true }).click();
+      await expect(hoodie.locator(".order-status")).toHaveText("5 of 5");
     }
 
-    await page.goto(deepLink);
-    await expect(
-      page.getByRole("region", { name: "Lists", exact: true }),
-    ).toHaveCount(0);
-    const items = selected(page).getByRole("article");
-    await expect(items).toHaveCount(3);
-    const [first, second, third] = await Promise.all(
-      (await items.all()).map((item) => item.boundingBox()),
-    );
-    expect(second.x).toBeGreaterThan(first.x + first.width);
-    expect(second.y).toBe(first.y);
-    expect(second.width).toBeCloseTo(first.width);
-    expect(third.x).toBe(first.x);
-    expect(third.y).toBeGreaterThan(first.y);
-    const listBox = await selected(page).boundingBox();
-    expect(listBox.width).toBeGreaterThan(760);
-    expect(listBox.width).toBeLessThanOrEqual(1120);
+    const markers = selected(page).getByRole("article", { name: "Art markers" });
+    const moveUp = markers.getByRole("button", { name: "Move up: Art markers" });
+    const moveDown = markers.getByRole("button", { name: "Move down: Art markers" });
+    await expect(markers.locator(".order-status")).toHaveText("4 of 5");
+    await moveUp.focus();
+    await page.keyboard.press("Enter");
+    await expect(markers.locator(".order-status")).toHaveText("3 of 5");
+    await expect(selected(page).getByRole("region", { name: "Most wanted" }).getByRole("article", { name: "Art markers" })).toBeVisible();
+    await expect(moveUp).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(markers.locator(".order-status")).toHaveText("2 of 5");
+    await expect(moveUp).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(markers.locator(".order-status")).toHaveText("1 of 5");
+    await expect(moveUp).toBeDisabled();
+    await expect(moveDown).toBeFocused();
 
-    await page.setViewportSize({ width: 390, height: 844 });
-    const [phoneFirst, phoneSecond] = await Promise.all(
-      [items.nth(0).boundingBox(), items.nth(1).boundingBox()],
-    );
-    expect(phoneSecond.x).toBe(phoneFirst.x);
-    expect(phoneSecond.y).toBeGreaterThan(phoneFirst.y);
-    await expect(page).toHaveURL(deepLink);
-  });
+    for (let index = 6; index <= 21; index++) await add(page, `Wish ${index}`);
+    const boundaryItem = selected(page).getByRole("article", { name: "Wish 20", exact: true });
+    await expect(boundaryItem.locator(".order-status")).toHaveText("20 of 21");
+    await boundaryItem.getByRole("button", { name: "Move down: Wish 20" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(boundaryItem.locator(".order-status")).toHaveText("21 of 21");
+    await expect(boundaryItem.getByRole("button", { name: "Move up: Wish 20" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(boundaryItem.locator(".order-status")).toHaveText("20 of 21");
+    await expect(boundaryItem.getByRole("button", { name: "Move up: Wish 20" })).toBeFocused();
+  } finally {
+    await memberContext.close();
+  }
 });
 
 test("phone owner and second person preserve secrecy through coordination and archive", async ({
@@ -322,7 +384,7 @@ test("phone owner and second person preserve secrecy through coordination and ar
   }
   await open(owner, "Fixture celebration");
   const deepLink = owner.url();
-  await expect(selected(owner)).toContainText("List by Owner (you)");
+  await expect(selected(owner)).toContainText("Your list");
   await expect(
     owner.getByRole("region", { name: "Lists", exact: true }),
   ).toHaveCount(0);
@@ -354,7 +416,7 @@ test("phone owner and second person preserve secrecy through coordination and ar
     second.getByRole("link").filter({ hasText: "Fixture celebration" }),
   ).toContainText("· Owner");
   await second.goto(deepLink);
-  await expect(selected(second)).toContainText("List by Owner");
+  await expect(selected(second)).toContainText("Owner’s list");
   await expect(
     second.getByRole("region", { name: "Who can see this" }),
   ).toBeHidden();
@@ -367,10 +429,10 @@ test("phone owner and second person preserve secrecy through coordination and ar
     .getByRole("button", { name: "Mark bought", exact: true })
     .click();
   await expect(
-    second.getByText("Bought by Second", { exact: true }),
+    second.getByText("Bought by you", { exact: true }),
   ).toBeVisible();
   await second
-    .getByRole("button", { name: "Add surprise", exact: true })
+    .getByRole("button", { name: "Add a surprise", exact: true })
     .click();
   const surprise = second.getByRole("form", { name: "Item details" });
   await surprise.getByLabel("Name", { exact: true }).fill("HIDDEN PRESENT");
@@ -380,6 +442,7 @@ test("phone owner and second person preserve secrecy through coordination and ar
   await expect(
     second.getByRole("article", { name: "HIDDEN PRESENT" }),
   ).toBeVisible();
+  await expect(second.getByRole("region", { name: "Surprises" }).locator(".item-rank")).toHaveCount(0);
   let ownerBodies = [];
   owner.on("response", async (r) => {
     if (r.url().includes("/api/")) {
@@ -412,7 +475,7 @@ test("phone owner and second person preserve secrecy through coordination and ar
     exact: true,
   });
   await expect(removed).toContainText("Removed by owner");
-  await expect(removed).toContainText("Bought by Second");
+  await expect(removed).toContainText("Bought by you");
   await expect(
     second.getByRole("article", { name: "Lower wish", exact: true }),
   ).toHaveCount(0);
@@ -438,7 +501,7 @@ test("phone owner and second person preserve secrecy through coordination and ar
   await second.reload();
   await open(second, "Fixture celebration");
   await expect(
-    second.getByText("Bought by Second", { exact: true }),
+    second.getByText("Bought by you", { exact: true }),
   ).toBeVisible();
   await expect(
     second.getByRole("article", { name: "HIDDEN PRESENT" }),
@@ -470,7 +533,7 @@ test("phone owner and second person preserve secrecy through coordination and ar
     second.getByRole("article", { name: "HIDDEN PRESENT" }),
   ).toBeVisible();
   await expect(
-    second.getByText("Bought by Second", { exact: true }),
+    second.getByText("Bought by you", { exact: true }),
   ).toBeVisible();
   await expect(
     selected(second).getByRole("button", { name: "Mark bought", exact: true }),
@@ -658,6 +721,7 @@ test("default managers recover a list created before setup", async ({
     await expect(
       admin.getByRole("form", { name: "Settings for Second", exact: true }),
     ).toHaveCount(3);
+    await manager.getByRole("button", { name: "Close sharing", exact: true }).click();
     await manager.getByRole("link", { name: "Wish lists" }).click();
     const card = manager
       .getByRole("link")
@@ -667,7 +731,7 @@ test("default managers recover a list created before setup", async ({
       /Second \(account \d+\)$/,
     )[0];
     await open(manager, "Private celebration");
-    await expect(selected(manager)).toContainText(`List by ${ownerLabel}`);
+    await expect(selected(manager)).toContainText(`${ownerLabel}’s list`);
     await openSharing(manager);
     await expect(
       manager.getByLabel("Access for Second (you)", { exact: true }),

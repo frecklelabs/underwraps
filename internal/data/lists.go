@@ -156,22 +156,42 @@ func (s *Store) detail(ctx context.Context, v Identity, id int64, p Page, delete
 		return View{Owner: &out}, rows.Err()
 	}
 	out := MemberView{List: l, Items: []ViewerItem{}, Offset: p.Offset, Limit: p.Limit}
-	where := "i.list_id=? AND (i.deleted=0 OR (i.surprise=0 AND c.buyer_id IS NOT NULL))"
-	if err = s.db.QueryRowContext(ctx, "SELECT count(*) FROM items i LEFT JOIN claims c ON c.item_id=i.id AND c.active=1 WHERE "+where, id).Scan(&out.Count); err != nil {
+	filter := p.Filter
+	switch filter {
+	case "", "available", "bought":
+	default:
+		return View{}, ErrInvalid
+	}
+	const visible = `FROM items i LEFT JOIN claims c ON c.item_id=i.id AND c.active=1
+WHERE i.list_id=? AND (i.deleted=0 OR (i.surprise=0 AND c.buyer_id IS NOT NULL))`
+	if err = s.db.QueryRowContext(ctx, `SELECT count(*), count(CASE WHEN i.surprise=0 AND i.deleted=0 THEN 1 END), count(c.buyer_id) `+visible, id).Scan(&out.Count, &out.RankedCount, &out.BoughtCount); err != nil {
 		return View{}, err
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT i.id,i.name,i.link,i.price,i.note,i.image,i.quantity,i.created,i.updated,i.revision,i.deleted,i.surprise,c.buyer_id,i.creator_id,COALESCE(u.name,'') FROM items i LEFT JOIN claims c ON c.item_id=i.id AND c.active=1 LEFT JOIN users u ON u.id=c.buyer_id WHERE "+where+" ORDER BY i.surprise ASC,CASE WHEN i.surprise=0 THEN i.priority ELSE -i.priority END,i.id ASC LIMIT ? OFFSET ?", id, p.Limit, p.Offset)
+	out.MatchingCount = out.Count
+	if filter == "available" {
+		out.MatchingCount -= out.BoughtCount
+	} else if filter == "bought" {
+		out.MatchingCount = out.BoughtCount
+	}
+	const order = `i.surprise, CASE WHEN i.surprise=0 THEN i.priority ELSE -i.priority END, i.id`
+	rows, err := s.db.QueryContext(ctx, `WITH ranked AS (
+SELECT i.*, c.buyer_id,
+CASE WHEN i.surprise=0 THEN row_number() OVER (ORDER BY `+order+`) ELSE 0 END AS position,
+CASE WHEN i.surprise=0 AND i.deleted=0 THEN row_number() OVER (PARTITION BY i.surprise,i.deleted ORDER BY i.priority,i.id) ELSE 0 END AS rank,
+row_number() OVER (ORDER BY `+order+`) AS listing_order
+`+visible+`)
+SELECT r.id,r.name,r.link,r.price,r.note,r.image,r.quantity,r.created,r.updated,r.revision,r.deleted,r.surprise,r.buyer_id,r.creator_id,COALESCE(u.name,''),r.position,r.rank
+FROM ranked r LEFT JOIN users u ON u.id=r.buyer_id
+WHERE ?='' OR (?='available' AND r.buyer_id IS NULL) OR (?='bought' AND r.buyer_id IS NOT NULL)
+ORDER BY r.listing_order LIMIT ? OFFSET ?`, id, filter, filter, filter, p.Limit, p.Offset)
 	if err != nil {
 		return View{}, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var i ViewerItem
-		if err = rows.Scan(&i.ID, &i.Name, &i.Link, &i.Price, &i.Note, &i.Image, &i.Quantity, &i.CreatedAt, &i.UpdatedAt, &i.Revision, &i.Deleted, &i.Surprise, &i.BuyerID, &i.CreatorID, &i.BuyerName); err != nil {
+		if err = rows.Scan(&i.ID, &i.Name, &i.Link, &i.Price, &i.Note, &i.Image, &i.Quantity, &i.CreatedAt, &i.UpdatedAt, &i.Revision, &i.Deleted, &i.Surprise, &i.BuyerID, &i.CreatorID, &i.BuyerName, &i.Priority, &i.Rank); err != nil {
 			return View{}, err
-		}
-		if !i.Surprise {
-			i.Priority = p.Offset + len(out.Items) + 1
 		}
 		i.RemovedByOwner = i.Deleted && !i.Surprise
 		i.Surprise = i.Surprise || i.RemovedByOwner

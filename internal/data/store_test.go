@@ -437,6 +437,55 @@ func TestCrossListAndPagination(t *testing.T) {
 		wantErr(t, err, ErrInvalid)
 	}
 }
+func TestMemberRanksAcrossFiltersAndPages(t *testing.T) {
+	f := setup(t)
+	first := add(t, f, "Headphones")
+	removed := add(t, f, "Bike helmet")
+	last := add(t, f, "Building set")
+	baseline := snapshot(t, f)
+	wantPage := Page{Limit: 1, Offset: 1, Filter: "bought"}
+	must(t, f.s.Claim(ctx, f.member, f.list.ID, first.ID))
+	must(t, f.s.Claim(ctx, f.member, f.list.ID, removed.ID))
+	must(t, f.s.Claim(ctx, f.member, f.list.ID, last.ID))
+	surprise, err := f.s.AddSurprise(ctx, f.other, f.list.ID, request("Art markers"))
+	must(t, err)
+	if snapshot(t, f) != baseline {
+		t.Fatal("claims or surprise changed owner responses")
+	}
+	_, err = f.s.DeleteRequest(ctx, f.owner, f.list.ID, removed.ID)
+	must(t, err)
+	view, err := f.s.ListDetail(ctx, f.member, f.list.ID, wantPage)
+	must(t, err)
+	if got := view.Member; got.Count != 4 || got.BoughtCount != 3 || got.MatchingCount != 3 || got.RankedCount != 2 ||
+		len(got.Items) != 1 || got.Items[0].ID != removed.ID || !got.Items[0].RemovedByOwner || got.Items[0].Rank != 0 {
+		t.Fatalf("removed request changed the ranked set: %+v", got)
+	}
+	wantPage.Offset = 2
+	view, err = f.s.ListDetail(ctx, f.member, f.list.ID, wantPage)
+	must(t, err)
+	if items := view.Member.Items; len(items) != 1 || items[0].ID != last.ID || items[0].Rank != 2 {
+		t.Fatalf("unexpected filtered page: %+v", items)
+	}
+	must(t, f.s.ReleaseClaim(ctx, f.member, f.list.ID, removed.ID))
+	view, err = f.s.ListDetail(ctx, f.member, f.list.ID, Page{Offset: 1, Limit: 1})
+	must(t, err)
+	if items := view.Member.Items; len(items) != 1 || items[0].ID != last.ID || items[0].Rank != 2 {
+		t.Fatalf("releasing a removed request's claim changed ranks: %+v", items)
+	}
+	view, err = f.s.ListDetail(ctx, f.member, f.list.ID, Page{Limit: 1, Filter: "available"})
+	must(t, err)
+	if got := view.Member; got.MatchingCount != 1 || len(got.Items) != 1 || got.Items[0].ID != surprise || got.Items[0].Rank != 0 {
+		t.Fatalf("surprise got a rank or was skipped: %+v", got)
+	}
+	plain, err := f.s.ListDetail(ctx, f.owner, f.list.ID, page)
+	must(t, err)
+	filtered, err := f.s.ListDetail(ctx, f.owner, f.list.ID, Page{Limit: page.Limit, Filter: "bought"})
+	must(t, err)
+	if !reflect.DeepEqual(plain, filtered) || filtered.Owner == nil || filtered.Member != nil {
+		t.Fatal("gift filter affected the owner response")
+	}
+}
+
 func TestPersistenceAndMigration(t *testing.T) {
 	f := setup(t)
 	i := add(t, f, "persistent")
