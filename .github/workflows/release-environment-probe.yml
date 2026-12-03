@@ -1,0 +1,11 @@
+name: Release environment denial probe
+on:
+  push:
+    branches: [agent/c-3190-release-denial-probe]
+permissions: {}
+jobs:
+  non-main:
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - run: echo 'Unexpectedly reached the runner on a non-main ref'; exit 1
