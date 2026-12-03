@@ -19,13 +19,14 @@ import (
 )
 
 type Config struct {
-	Origin       string
-	Issuer       string
-	ClientID     string
-	ClientSecret string
-	MCPAudience  string
-	GroupsClaim  string
-	Scopes       []string
+	Origin         string
+	Issuer         string
+	ClientID       string
+	ClientSecret   string
+	MCPAudience    string
+	MCPUserInfoURL string
+	GroupsClaim    string
+	Scopes         []string
 }
 type principal struct {
 	Admin    bool
@@ -80,10 +81,14 @@ func New(ctx context.Context, c Config, store *data.Store) (*Server, error) {
 	}
 	// Discovery may not downgrade any security endpoint to plaintext.
 	var metadata struct {
-		JWKS string `json:"jwks_uri"`
+		JWKS     string `json:"jwks_uri"`
+		UserInfo string `json:"userinfo_endpoint"`
 	}
 	if provider.Claims(&metadata) != nil {
 		return nil, errors.New("invalid discovery metadata")
+	}
+	if c.MCPUserInfoURL != "" && (c.MCPAudience == c.Issuer || !validUserInfoURL(c.Issuer, c.MCPUserInfoURL, metadata.UserInfo)) {
+		return nil, errors.New("MCP UserInfo requires the issuer's HTTPS UserInfo endpoint and a distinct resource audience")
 	}
 	for _, raw := range []string{provider.Endpoint().AuthURL, provider.Endpoint().TokenURL, metadata.JWKS} {
 		u, e := url.Parse(raw)
@@ -109,7 +114,7 @@ func randomToken() string {
 func same(a, b string) bool {
 	return a != "" && b != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
-func (s *Server) normalize(ctx context.Context, raw string, v *oidc.IDTokenVerifier) (principal, *oidc.IDToken, error) {
+func (s *Server) normalize(ctx context.Context, raw string, v *oidc.IDTokenVerifier, tokenGroups bool) (principal, *oidc.IDToken, error) {
 	t, err := v.Verify(ctx, raw)
 	if err != nil {
 		return principal{}, nil, errors.New("invalid identity")
@@ -127,7 +132,7 @@ func (s *Server) normalize(ctx context.Context, raw string, v *oidc.IDTokenVerif
 		name = "Member"
 	}
 	groups := []string{}
-	if raw, ok := claims[s.cfg.GroupsClaim]; ok {
+	if raw, ok := claims[s.cfg.GroupsClaim]; tokenGroups && ok {
 		if json.Unmarshal(raw, &groups) != nil {
 			return principal{}, nil, errors.New("invalid groups")
 		}
@@ -204,7 +209,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw, _ := token.Extra("id_token").(string)
-	p, id, err := s.normalize(ctx, raw, s.browserVerifier)
+	p, id, err := s.normalize(ctx, raw, s.browserVerifier, true)
 	if err != nil || !same(id.Nonce, flow.Nonce) {
 		http.Error(w, "invalid login", 401)
 		return
@@ -256,6 +261,9 @@ func (s *Server) caller(r *http.Request) (principal, error) {
 		return principal{}, errors.New("bearer required")
 	}
 	raw := strings.TrimPrefix(values[0], "Bearer ")
-	p, _, err := s.normalize(r.Context(), raw, s.mcpVerifier)
-	return p, err
+	if s.cfg.MCPUserInfoURL == "" {
+		p, _, err := s.normalize(r.Context(), raw, s.mcpVerifier, true)
+		return p, err
+	}
+	return s.userInfoCaller(r.Context(), raw)
 }

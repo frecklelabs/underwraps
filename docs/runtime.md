@@ -14,6 +14,7 @@ Configure the environment privately:
 | `UW_ISSUER` | Exact HTTPS OIDC issuer; discovery must match it |
 | `UW_CLIENT_ID`, `UW_CLIENT_SECRET` | Browser authorization-code client credentials |
 | `UW_MCP_AUDIENCE` | Dedicated MCP resource audience, distinct from browser client |
+| `UW_MCP_USERINFO_URL` | Optional exact issuer UserInfo URL; unset uses the signed MCP token's groups |
 | `UW_GROUPS_CLAIM` | Verified claim containing an array of group strings |
 | `UW_SCOPES` | JSON array of additional scopes needed for name/group claims |
 | `UW_REQUIRED_GROUP` | Required verified group claim value for sign-in (one string, mandatory) |
@@ -73,6 +74,18 @@ identity. Every request, including initialization and discovery, must authentica
 Stateless per-request MCP servers bind all handlers to that request's verified
 principal. There is no session identifier that can reuse another caller's view.
 No workload/service-account token mapping is provided.
+
+Set `UW_MCP_USERINFO_URL` only when the provider supplies MCP groups via
+UserInfo. It must exactly match `userinfo_endpoint` in discovery for the configured
+issuer and use the same HTTPS host and port, with no credentials, query or fragment.
+MCP then requires a signed `at+jwt` access token for the exact configured resource
+audience and with the exact issuer as a co-audience. Request the provider's OIDC
+identity and groups scopes (for example `openid groups`), and verify that the
+original resource token can be used at UserInfo before enabling the setting.
+The server sends only that verified bearer, without redirects, and accepts a
+bounded JSON response only if its `sub` matches exactly and `UW_GROUPS_CLAIM`
+is a valid array. There is no fallback to JWT groups if UserInfo fails. Existing
+group authorization still applies, and browser sign-in is unaffected.
 
 HTTP and MCP share `operate` and the same `internal/data.Store`. Transport code
 cannot query SQLite. `SignIn` is a new viewer-scoped data operation that projects

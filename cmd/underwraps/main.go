@@ -36,7 +36,7 @@ func main() {
 	}
 	defer store.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	app, err := server.New(ctx, server.Config{Origin: os.Getenv("UW_ORIGIN"), Issuer: issuer, ClientID: os.Getenv("UW_CLIENT_ID"), ClientSecret: os.Getenv("UW_CLIENT_SECRET"), MCPAudience: os.Getenv("UW_MCP_AUDIENCE"), GroupsClaim: os.Getenv("UW_GROUPS_CLAIM"), Scopes: scopes}, store)
+	app, err := server.New(ctx, server.Config{Origin: os.Getenv("UW_ORIGIN"), Issuer: issuer, ClientID: os.Getenv("UW_CLIENT_ID"), ClientSecret: os.Getenv("UW_CLIENT_SECRET"), MCPAudience: os.Getenv("UW_MCP_AUDIENCE"), MCPUserInfoURL: os.Getenv("UW_MCP_USERINFO_URL"), GroupsClaim: os.Getenv("UW_GROUPS_CLAIM"), Scopes: scopes}, store)
 	cancel()
 	if err != nil {
 		log.Fatal(err)
