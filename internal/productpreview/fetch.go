@@ -76,6 +76,13 @@ func (fetcher *Fetcher) Coverage() Coverage {
 	return Coverage{fetcher.attempts.Load(), fetcher.name.Load(), fetcher.price.Load(), fetcher.image.Load()}
 }
 
+func (fetcher *Fetcher) transport() *http.Transport {
+	return &http.Transport{
+		DialContext: fetcher.dialPublic, DisableKeepAlives: true,
+		DisableCompression: true, MaxResponseHeaderBytes: 32 << 10,
+	}
+}
+
 func (fetcher *Fetcher) Fetch(ctx context.Context, raw string) (Preview, error) {
 	if len(raw) > maxURL {
 		return Preview{}, ErrDestination
@@ -93,11 +100,7 @@ func (fetcher *Fetcher) Fetch(ctx context.Context, raw string) (Preview, error) 
 	fetcher.attempts.Add(1)
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	transport := &http.Transport{
-		DialContext: fetcher.dialPublic, DisableKeepAlives: true,
-		DisableCompression: true, MaxResponseHeaderBytes: 32 << 10,
-	}
-	client := &http.Client{Transport: transport, CheckRedirect: func(request *http.Request, prior []*http.Request) error {
+	client := &http.Client{Transport: fetcher.transport(), CheckRedirect: func(request *http.Request, prior []*http.Request) error {
 		if len(prior) > 2 {
 			return ErrDestination
 		}
