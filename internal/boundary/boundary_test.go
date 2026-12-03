@@ -132,6 +132,20 @@ func TestPreviewImportsStayIsolated(t *testing.T) {
 	}
 }
 
+func TestPreviewTLSFixtureImportsAreTestOnly(t *testing.T) {
+	for _, pkg := range []string{"crypto/tls", "crypto/x509"} {
+		source := []byte(`package fixture; import "` + pkg + `"`)
+		if err := inspect("internal/productpreview/fetch_test.go", source); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{"internal/productpreview/fetch.go", "internal/server/fetch_test.go"} {
+			if err := inspect(path, source); err == nil {
+				t.Errorf("%s: allowed fixture-only import %s", path, pkg)
+			}
+		}
+	}
+}
+
 func TestPrivateHandleAndSafeAliases(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "internal", "data")

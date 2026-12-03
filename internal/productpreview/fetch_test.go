@@ -3,6 +3,8 @@ package productpreview
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"image"
@@ -14,6 +16,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPreviewFixture(t *testing.T) {
@@ -50,6 +53,85 @@ func TestPreviewFixture(t *testing.T) {
 	}
 	if got := fetcher.Coverage(); got != (Coverage{1, 1, 1, 1}) {
 		t.Fatalf("coverage = %+v", got)
+	}
+}
+
+func TestPinnedHTTPSIdentity(t *testing.T) {
+	const certifiedHost = "shop.example.com"
+	const wrongHost = "shop.example.org"
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Host != certifiedHost || request.TLS.ServerName != certifiedHost {
+			t.Errorf("unexpected HTTP host or TLS server name: %q, %q", request.Host, request.TLS.ServerName)
+		}
+		writer.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+
+	for _, test := range []struct {
+		name, host string
+		trust      bool
+		want       error
+	}{
+		{name: "trusted matching hostname", host: certifiedHost, trust: true},
+		{name: "trusted wrong hostname", host: wrongHost, trust: true, want: x509.HostnameError{}},
+		{name: "untrusted matching hostname", host: certifiedHost, want: x509.UnknownAuthorityError{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fetcher, err := New(nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fetcher.allowAddress = fixtureAddressAllowed
+			fetcher.lookup = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+				if host != test.host+"." {
+					t.Errorf("unexpected absolute DNS name %q", host)
+					return nil, ErrDestination
+				}
+				return []netip.Addr{fixtureIP}, nil
+			}
+			fetcher.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+				if address != net.JoinHostPort(fixtureIP.String(), "443") {
+					t.Errorf("HTTPS dial not pinned: %s", address)
+					return nil, ErrDestination
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+			}
+			transport := fetcher.transport()
+			defer transport.CloseIdleConnections()
+			if transport.TLSClientConfig == nil {
+				transport.TLSClientConfig = &tls.Config{}
+			}
+			roots := x509.NewCertPool()
+			if test.trust {
+				roots.AddCert(server.Certificate())
+			}
+			transport.TLSClientConfig.RootCAs = roots
+			client := &http.Client{Transport: transport, Timeout: 3 * time.Second}
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+test.host+"/", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := client.Do(request)
+			if response != nil {
+				defer response.Body.Close()
+			}
+			switch test.want.(type) {
+			case x509.HostnameError:
+				var hostnameError x509.HostnameError
+				if !errors.As(err, &hostnameError) || hostnameError.Host != test.host {
+					t.Fatalf("wanted certificate hostname error for %s, got %v", test.host, err)
+				}
+			case x509.UnknownAuthorityError:
+				var authorityError x509.UnknownAuthorityError
+				if !errors.As(err, &authorityError) {
+					t.Fatalf("wanted certificate authority error, got %v", err)
+				}
+			default:
+				if err != nil || response.StatusCode != http.StatusNoContent {
+					t.Fatalf("trusted HTTPS fixture failed: %v, %v", response, err)
+				}
+			}
+		})
 	}
 }
 

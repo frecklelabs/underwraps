@@ -89,6 +89,8 @@ func inspect(path string, src []byte) error {
 		permitted := (p == "embed" && path == "internal/web/assets.go") || allowed[p] || (p == "github.com/frecklelabs/underwraps/internal/boundary" && path == "cmd/check-boundary/main.go") || (tooling && (strings.HasPrefix(p, "go/") || p == "bytes"))
 		if preview {
 			switch p {
+			case "crypto/tls", "crypto/x509":
+				permitted = strings.HasSuffix(path, "_test.go")
 			case "image", "image/jpeg", "image/png", "mime", "net", "net/netip", "regexp", "unicode", "unicode/utf8", "golang.org/x/net/html":
 				permitted = true
 			case "github.com/frecklelabs/underwraps/internal/data", "github.com/frecklelabs/underwraps/internal/server", "github.com/frecklelabs/underwraps/internal/web":
