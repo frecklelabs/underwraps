@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frecklelabs/underwraps/internal/productpreview"
 )
@@ -74,5 +75,70 @@ func TestPreviewHandler(t *testing.T) {
 				t.Fatal("error echoed private input or upstream details")
 			}
 		})
+	}
+}
+
+func TestPreviewHandlerRejectsWhenBothSlotsOccupied(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	handler := previewHandler(func(ctx context.Context, _ string) (productpreview.Preview, error) {
+		started <- struct{}{}
+		select {
+		case <-ctx.Done():
+			return productpreview.Preview{}, ctx.Err()
+		case <-release:
+			return productpreview.Preview{Name: "Fixture"}, nil
+		}
+	})
+	send := func() <-chan *httptest.ResponseRecorder {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/preview", strings.NewReader(`{"url":"https://product.example/"}`))
+			request.Host = previewAddress
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			done <- response
+		}()
+		return done
+	}
+	first, second := send(), send()
+	for range 2 {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("two requests did not reach the fetcher concurrently")
+		}
+	}
+	select {
+	case response := <-send():
+		if response.Code != http.StatusServiceUnavailable || response.Body.String() != "preview busy\n" || response.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected overload response: %d %q, headers %v", response.Code, response.Body, response.Header())
+		}
+	case <-started:
+		t.Fatal("third request reached the fetcher while both slots were occupied")
+	case <-ctx.Done():
+		t.Fatal("third request waited for a slot instead of being rejected")
+	}
+	close(release)
+	for _, done := range []<-chan *httptest.ResponseRecorder{first, second} {
+		select {
+		case response := <-done:
+			if response.Code != http.StatusOK {
+				t.Fatalf("admitted request returned %d", response.Code)
+			}
+		case <-ctx.Done():
+			t.Fatal("admitted request did not finish after releasing the fetcher")
+		}
+	}
+	select {
+	case response := <-send():
+		if response.Code != http.StatusOK {
+			t.Fatalf("request after freeing slots returned %d", response.Code)
+		}
+	case <-ctx.Done():
+		t.Fatal("request after freeing slots did not finish")
 	}
 }
