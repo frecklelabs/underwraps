@@ -75,13 +75,26 @@ function selected(page) {
   return page.getByRole("region", { name: "Selected list", exact: true });
 }
 async function open(page, name) {
-  await page
-    .getByRole("button")
-    .filter({ has: page.getByText(name, { exact: true }) })
-    .first()
-    .click();
+  if (!new URL(page.url()).searchParams.has("list")) {
+    await page
+      .getByRole("link")
+      .filter({ has: page.getByText(name, { exact: true }) })
+      .click();
+  }
   await expect(
     selected(page).getByRole("heading", { name, exact: true }),
+  ).toBeVisible();
+}
+async function expandItem(page, name) {
+  await page
+    .getByRole("article", { name, exact: true })
+    .locator("summary")
+    .click();
+}
+async function openSharing(page) {
+  await page.getByText("Sharing", { exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "Who can see this" }),
   ).toBeVisible();
 }
 test("long unbroken content wraps in both phone caller views", async ({
@@ -119,7 +132,10 @@ test("long unbroken content wraps in both phone caller views", async ({
     await expect(
       owner.getByRole("article", { name: itemName, exact: true }),
     ).toContainText(price);
-    await login(member, "Second");
+    await member.goto(owner.url());
+    await member.getByRole("link", { name: "Sign in", exact: true }).click();
+    await member.getByRole("link", { name: "Second", exact: true }).click();
+    await expect(member).toHaveURL(owner.url());
     for (const page of [owner, member]) {
       await page.reload();
       await expect(page.getByText(listName, { exact: true })).toBeVisible();
@@ -132,10 +148,11 @@ test("long unbroken content wraps in both phone caller views", async ({
         .toBe(true);
       await open(page, listName);
       const item = page.getByRole("article", { name: itemName, exact: true });
-      await expect(
-        item.getByRole("heading", { name: itemName, exact: true }),
-      ).toBeVisible();
+      await expect(item.getByText(itemName, { exact: true })).toBeVisible();
       await expect(item).toContainText(price);
+      await expect(item.getByText("Manual fixture fields")).toBeHidden();
+      await expandItem(page, itemName);
+      await expect(item.getByText("Manual fixture fields")).toBeVisible();
       await expect
         .poll(() =>
           page.evaluate(
@@ -191,14 +208,30 @@ test("phone owner and second person preserve secrecy through coordination and ar
       .click();
     await expect(
       owner
-        .getByRole("button")
+        .getByRole("link")
         .filter({ has: owner.getByText(name, { exact: true }) }),
     ).toBeVisible();
     await owner.getByText("Create a list", { exact: true }).click();
   }
   await open(owner, "Fixture celebration");
+  const deepLink = owner.url();
+  await expect(selected(owner)).toContainText("List by Owner (you)");
+  await expect(
+    owner.getByRole("region", { name: "Lists", exact: true }),
+  ).toHaveCount(0);
+  await expect(owner.getByText("Create a list", { exact: true })).toHaveCount(
+    0,
+  );
+  await owner.goBack();
+  await expect(
+    owner.getByRole("heading", { name: "Wish lists", exact: true }),
+  ).toBeVisible();
+  await owner.goForward();
+  await expect(owner).toHaveURL(deepLink);
+  await open(owner, "Fixture celebration");
   await add(owner, "Lower wish");
   await add(owner, "Top wish");
+  await expandItem(owner, "Top wish");
   await owner
     .getByRole("button", {
       name: "Increase priority for Top wish",
@@ -210,7 +243,14 @@ test("phone owner and second person preserve secrecy through coordination and ar
     "Top wish",
   );
   await login(second, "Second");
-  await open(second, "Fixture celebration");
+  await expect(
+    second.getByRole("link").filter({ hasText: "Fixture celebration" }),
+  ).toContainText("· Owner");
+  await second.goto(deepLink);
+  await expect(selected(second)).toContainText("List by Owner");
+  await expect(
+    second.getByRole("region", { name: "Who can see this" }),
+  ).toBeHidden();
   await expect(selected(second).getByRole("article").first()).toHaveAttribute(
     "aria-label",
     "Top wish",
@@ -248,6 +288,7 @@ test("phone owner and second person preserve secrecy through coordination and ar
   await expect(selected(owner)).not.toContainText("Bought");
   // A claimed and an unclaimed request expose identical owner controls and deleted-item fields.
   for (const name of ["Top wish", "Lower wish"]) {
+    await expandItem(owner, name);
     await owner
       .getByRole("article", { name, exact: true })
       .getByRole("button", { name: "Delete", exact: true })
@@ -274,6 +315,7 @@ test("phone owner and second person preserve secrecy through coordination and ar
     .click();
   await expect(selected(owner).getByRole("article")).toHaveCount(2);
   for (const name of ["Top wish", "Lower wish"]) {
+    await expandItem(owner, name);
     await owner
       .getByRole("article", { name, exact: true })
       .getByRole("button", { name: "Restore", exact: true })
@@ -300,15 +342,23 @@ test("phone owner and second person preserve secrecy through coordination and ar
   ).toBeVisible();
   await expect(selected(second).getByRole("article")).toHaveCount(3);
   await owner.request.post(url + "/fixture/advance");
-  await owner.getByRole("button", { name: "Archive", exact: true }).click();
+  await owner.getByRole("link", { name: "Wish lists" }).click();
+  await owner.getByRole("link", { name: "Archive", exact: true }).click();
   await open(owner, "Fixture celebration");
   await expect(selected(owner)).toContainText("Read only");
   await expect(selected(owner).getByRole("article")).toHaveCount(2);
   await expect(
     selected(owner).getByRole("button", { name: "Delete", exact: true }),
   ).toHaveCount(0);
-  await second.getByRole("button", { name: "Archive", exact: true }).click();
+  const archivedLink = owner.url();
+  expect(new URL(archivedLink).searchParams.get("archive")).toBe("1");
+  await b.clearCookies();
+  await second.goto(archivedLink);
+  await second.getByRole("link", { name: "Sign in", exact: true }).click();
+  await second.getByRole("link", { name: "Second", exact: true }).click();
+  await expect(second).toHaveURL(archivedLink);
   await open(second, "Fixture celebration");
+  await expect(selected(second)).toContainText("Read only");
   await expect(
     second.getByRole("article", { name: "HIDDEN PRESENT" }),
   ).toBeVisible();
@@ -318,6 +368,11 @@ test("phone owner and second person preserve secrecy through coordination and ar
   await expect(
     selected(second).getByRole("button", { name: "Mark bought", exact: true }),
   ).toHaveCount(0);
+  await second.getByRole("link", { name: "Archived lists" }).click();
+  await expect(second).toHaveURL(`${url}/?archive=1`);
+  await expect(
+    second.getByRole("heading", { name: "Archived lists" }),
+  ).toBeVisible();
   await expect(owner.locator("body")).not.toContainText("HIDDEN PRESENT");
   await expect(owner.locator("body")).not.toContainText("Bought by");
   expect(ownerBodies.length).toBeGreaterThan(0);
@@ -376,6 +431,7 @@ test("default managers recover a list created before setup", async ({
       .getByRole("button", { name: "Create list", exact: true })
       .click();
     await open(owner, "Private celebration");
+    await openSharing(owner);
     const ownerSharing = owner.getByRole("region", {
       name: "Who can see this",
       exact: true,
@@ -384,17 +440,36 @@ test("default managers recover a list created before setup", async ({
       "Only a sharing manager can share this list, and none is set.",
     );
     await expect(manager.getByText("No lists here yet.")).toBeVisible();
-    await admin.getByText("Administration", { exact: true }).click();
-    await admin.getByRole("button", { name: "Load accounts", exact: true }).click();
-    const settings = admin.getByRole("form", { name: "Settings for Third", exact: true });
+    await admin
+      .getByRole("link", { name: "Administration", exact: true })
+      .click();
+    await expect(
+      admin.getByRole("region", { name: "Lists", exact: true }),
+    ).toHaveCount(0);
+    await admin
+      .getByRole("button", { name: "Load accounts", exact: true })
+      .click();
+    const settings = admin.getByRole("form", {
+      name: "Settings for Third",
+      exact: true,
+    });
     await expect(settings).toContainText("Active lists nobody can share: 1");
-    await expect(settings.getByRole("checkbox", { name: "Owner", exact: true })).toHaveCount(0);
-    await settings.getByRole("checkbox", { name: "Second", exact: true }).check();
-    await settings.getByRole("button", { name: "Save settings for Third", exact: true }).click();
+    await expect(
+      settings.getByRole("checkbox", { name: "Owner", exact: true }),
+    ).toHaveCount(0);
+    await settings
+      .getByRole("checkbox", { name: "Second", exact: true })
+      .check();
+    await settings
+      .getByRole("button", { name: "Save settings for Third", exact: true })
+      .click();
     await expect(settings).toContainText("Active lists nobody can share: 0");
-    await expect(admin.getByText("Private celebration", { exact: true })).toHaveCount(0);
+    await expect(
+      admin.getByText("Private celebration", { exact: true }),
+    ).toHaveCount(0);
     await owner.reload();
     await open(owner, "Private celebration");
+    await openSharing(owner);
     await expect(ownerSharing).toContainText("Sharing is read only.");
     await expect(ownerSharing).toContainText("Second · Sharing manager");
     await expect(
@@ -402,6 +477,7 @@ test("default managers recover a list created before setup", async ({
     ).toHaveCount(0);
     await manager.reload();
     await open(manager, "Private celebration");
+    await openSharing(manager);
     await manager
       .getByLabel("Access for Owner", { exact: true })
       .selectOption("viewer");
@@ -411,8 +487,9 @@ test("default managers recover a list created before setup", async ({
     await expect(
       manager.getByRole("button", { name: "Save sharing", exact: true }),
     ).toBeEnabled();
-    await admin.reload();
+    await admin.getByRole("link", { name: "Wish lists" }).click();
     await open(admin, "Private celebration");
+    await openSharing(admin);
     await expect(
       admin.getByRole("region", { name: "Who can see this" }),
     ).toContainText("Sharing is read only.");
@@ -426,9 +503,13 @@ test("default managers recover a list created before setup", async ({
       manager.getByRole("button", { name: "Save sharing", exact: true }),
     ).toBeEnabled();
     await admin.reload();
-    await expect(admin.getByText("Private celebration", { exact: true })).toHaveCount(0);
+    await expect(admin.getByRole("alert")).toHaveText("not found");
+    await expect(selected(admin)).toHaveCount(0);
+    await expect(
+      admin.getByText("Private celebration", { exact: true }),
+    ).toHaveCount(0);
     await manager
-      .getByLabel("Access for Second", { exact: true })
+      .getByLabel("Access for Second (you)", { exact: true })
       .selectOption("");
     await manager
       .getByRole("button", { name: "Save sharing", exact: true })
@@ -436,9 +517,57 @@ test("default managers recover a list created before setup", async ({
     await expect(manager.getByRole("alert")).toHaveText("invalid input");
     await owner.reload();
     await open(owner, "Private celebration");
+    await openSharing(owner);
     await expect(
       owner.getByRole("region", { name: "Who can see this" }),
     ).not.toContainText("Owner · Viewer");
+
+    await admin.getByRole("link", { name: "Wish lists" }).click();
+    await admin.getByRole("link", { name: "Administration" }).click();
+    await admin.getByRole("button", { name: "Load accounts" }).click();
+    const ownSettings = admin.getByRole("form", {
+      name: "Settings for Owner",
+      exact: true,
+    });
+    await ownSettings.getByLabel("Display name").fill("Second");
+    await ownSettings
+      .getByRole("button", { name: "Save settings for Owner" })
+      .click();
+    await expect(
+      admin.getByRole("form", { name: "Settings for Second", exact: true }),
+    ).toHaveCount(2);
+    const listOwnerSettings = admin.getByRole("form", {
+      name: "Settings for Third",
+      exact: true,
+    });
+    await listOwnerSettings.getByLabel("Display name").fill("Second");
+    await listOwnerSettings
+      .getByRole("button", { name: "Save settings for Third" })
+      .click();
+    await expect(
+      admin.getByRole("form", { name: "Settings for Second", exact: true }),
+    ).toHaveCount(3);
+    await manager.getByRole("link", { name: "Wish lists" }).click();
+    const card = manager
+      .getByRole("link")
+      .filter({ hasText: "Private celebration" });
+    await expect(card).toHaveText(/· Second \(account \d+\)$/);
+    const ownerLabel = (await card.textContent()).match(
+      /Second \(account \d+\)$/,
+    )[0];
+    await open(manager, "Private celebration");
+    await expect(selected(manager)).toContainText(`List by ${ownerLabel}`);
+    await openSharing(manager);
+    await expect(
+      manager.getByLabel("Access for Second (you)", { exact: true }),
+    ).toHaveValue("manager");
+    const otherAccount = manager.getByLabel(
+      /^Access for Second \(account \d+\)$/,
+    );
+    await expect(otherAccount).toHaveValue("");
+    await expect(otherAccount).not.toHaveAccessibleName(
+      `Access for ${ownerLabel}`,
+    );
   } finally {
     await Promise.all(contexts.map((c) => c.close()));
   }

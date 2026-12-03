@@ -33,12 +33,32 @@ function safeLink(value) {
     return null;
   }
 }
+const params = new URLSearchParams(location.search);
+const listID = params.get("list");
+const adminScreen = !listID && params.get("screen") === "admin";
+const archive = params.get("archive") === "1";
+const home = archive ? "/?archive=1" : "/";
+const signInReturnKey = "signInListReturn";
+const listURL = (id, archived) => `/?list=${id}${archived ? "&archive=1" : ""}`;
+
+function personLabel(person, people, me) {
+  if (person.ID === me.User.ID) return `${person.Name} (you)`;
+  const sameName = people.filter((other) => other.Name === person.Name);
+  return sameName.length > 1
+    ? `${person.Name} (account ${person.ID})`
+    : person.Name;
+}
+
+function ownerLabel(id, people, me) {
+  const person = id === me.User.ID ? me.User : people.find((p) => p.ID === id);
+  return person ? personLabel(person, people, me) : "Shared list";
+}
+
 function App() {
   const [me, setMe] = useState(null),
     [ready, setReady] = useState(false),
     [error, setError] = useState(""),
     [lists, setLists] = useState([]),
-    [archive, setArchive] = useState(false),
     [view, setView] = useState(null),
     [deleted, setDeleted] = useState(false),
     [listPage, setListPage] = useState(0),
@@ -82,7 +102,17 @@ function App() {
       .then((v) => {
         csrf = v.CSRF;
         setMe(v.Account);
-        return loadLists(false, 0);
+        const pendingReturn = sessionStorage.getItem(signInReturnKey);
+        sessionStorage.removeItem(signInReturnKey);
+        const target = /^\/\?list=(\d+)(&archive=1)?$/.exec(pendingReturn || "");
+        if (!location.search && target) {
+          location.replace(listURL(target[1], !!target[2]));
+          return;
+        }
+        if (listID) return load(listID, false, 0);
+        if (!adminScreen) {
+          return Promise.all([loadLists(), api("people").then(setPeople)]);
+        }
       })
       .catch((e) => {
         if (e.message !== "sign in required") setError(e.message);
@@ -92,16 +122,6 @@ function App() {
   async function mutate(op, args) {
     await api(op, args);
     await load();
-    await loadLists();
-  }
-  function open(summary) {
-    run(async () => {
-      setDeleted(false);
-      setPage(0);
-      setEditing(null);
-      setShowForm(false);
-      await load(summary.List.ID, false, 0);
-    });
   }
   if (!ready)
     return (
@@ -115,207 +135,245 @@ function App() {
         <h1>Under Wraps</h1>
         <p>Wish lists for every occasion.</p>
         {error && <p role="alert">{error}</p>}
-        <a className="button" href="/auth/login">
+        <a
+          className="button"
+          href="/auth/login"
+          onClick={() => {
+            if (listID && /^\d+$/.test(listID))
+              sessionStorage.setItem(signInReturnKey, listURL(listID, archive));
+            else sessionStorage.removeItem(signInReturnKey);
+          }}
+        >
           Sign in
         </a>
       </main>
     );
   return (
     <main>
-      <header>
-        <h1>Under Wraps</h1>
-        <span>{me.User.Name}</span>
-        <button
-          onClick={() =>
-            run(async () => {
-              await api("logout");
-              location.assign("/");
-            })
-          }
-        >
-          Sign out
-        </button>
-      </header>
+      {!listID && (
+        <header>
+          <h1>Under Wraps</h1>
+          <span>{me.User.Name}</span>
+          {me.Admin && !adminScreen && (
+            <a className="control" href="/?screen=admin">
+              Administration
+            </a>
+          )}
+          <button
+            onClick={() =>
+              run(async () => {
+                await api("logout");
+                location.assign("/");
+              })
+            }
+          >
+            Sign out
+          </button>
+        </header>
+      )}
+      {(listID || adminScreen) && (
+        <a className="control back" href={home}>
+          ← {archive ? "Archived lists" : "Wish lists"}
+        </a>
+      )}
       {error && <p role="alert">{error}</p>}
       <fieldset disabled={busy}>
-        <nav>
-          <button
-            aria-pressed={!archive}
-            onClick={() =>
-              run(async () => {
-                setArchive(false);
-                setListPage(0);
-                setView(null);
-                await loadLists(false, 0);
-              })
-            }
-          >
-            Upcoming
-          </button>
-          <button
-            aria-pressed={archive}
-            onClick={() =>
-              run(async () => {
-                setArchive(true);
-                setListPage(0);
-                setView(null);
-                await loadLists(true, 0);
-              })
-            }
-          >
-            Archive
-          </button>
-        </nav>
-        <section aria-label="Lists">
-          <h2>{archive ? "Archived lists" : "Wish lists"}</h2>
-          {lists.length === 0 && <p>No lists here yet.</p>}
-          {lists.map((s) => (
-            <button className="list" key={s.List.ID} onClick={() => open(s)}>
-              <strong>{s.List.Name}</strong>
-              <span>
-                {s.List.Occasion} · {s.Count} items
-                {s.List.OwnerID === me.User.ID ? " · Yours" : ""}
-              </span>
-            </button>
-          ))}
-          <div className="row">
-            <button
-              disabled={listPage === 0}
-              onClick={() =>
-                run(async () => {
-                  setListPage(listPage - 20);
-                  await loadLists(archive, listPage - 20);
-                })
-              }
-            >
-              Previous lists
-            </button>
-            <button
-              disabled={lists.length < 20}
-              onClick={() =>
-                run(async () => {
-                  setListPage(listPage + 20);
-                  await loadLists(archive, listPage + 20);
-                })
-              }
-            >
-              More lists
-            </button>
-          </div>
-        </section>
-        {!archive && (
-          <details>
-            <summary>Create a list</summary>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const f = new FormData(e.currentTarget);
-                const form = e.currentTarget;
-                run(async () => {
-                  await api("create_list", {
-                    name: f.get("name"),
-                    date: f.get("date"),
-                  });
-                  form.reset();
-                  await loadLists();
-                });
-              }}
-            >
-              <label>
-                List name
-                <input name="name" required maxLength="200" />
-              </label>
-              <label>
-                Occasion date
-                <input name="date" type="date" required />
-              </label>
-              <button>Create list</button>
-            </form>
-          </details>
+        {!listID && !adminScreen && (
+          <>
+            <nav aria-label="List status">
+              <a
+                className="control"
+                href="/"
+                aria-current={!archive ? "page" : undefined}
+              >
+                Upcoming
+              </a>
+              <a
+                className="control"
+                href="/?archive=1"
+                aria-current={archive ? "page" : undefined}
+              >
+                Archive
+              </a>
+            </nav>
+            <section aria-label="Lists">
+              <h2>{archive ? "Archived lists" : "Wish lists"}</h2>
+              {lists.length === 0 && <p>No lists here yet.</p>}
+              {lists.map((s) => (
+                <a
+                  className="control list"
+                  key={s.List.ID}
+                  href={listURL(s.List.ID, archive)}
+                >
+                  <strong>{s.List.Name}</strong>
+                  <span>
+                    {s.List.Occasion} · {s.Count} items · {ownerLabel(s.List.OwnerID, people, me)}
+                  </span>
+                </a>
+              ))}
+              <div className="row">
+                <button
+                  disabled={listPage === 0}
+                  onClick={() =>
+                    run(async () => {
+                      setListPage(listPage - 20);
+                      await loadLists(archive, listPage - 20);
+                    })
+                  }
+                >
+                  Previous lists
+                </button>
+                <button
+                  disabled={lists.length < 20}
+                  onClick={() =>
+                    run(async () => {
+                      setListPage(listPage + 20);
+                      await loadLists(archive, listPage + 20);
+                    })
+                  }
+                >
+                  More lists
+                </button>
+              </div>
+            </section>
+            {!archive && (
+              <details>
+                <summary>Create a list</summary>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const f = new FormData(e.currentTarget);
+                    const form = e.currentTarget;
+                    run(async () => {
+                      await api("create_list", {
+                        name: f.get("name"),
+                        date: f.get("date"),
+                      });
+                      form.reset();
+                      await loadLists();
+                    });
+                  }}
+                >
+                  <label>
+                    List name
+                    <input name="name" required maxLength="200" />
+                  </label>
+                  <label>
+                    Occasion date
+                    <input name="date" type="date" required />
+                  </label>
+                  <button>Create list</button>
+                </form>
+              </details>
+            )}
+          </>
         )}
         {body && (
           <section aria-label="Selected list">
-            <h2>{body.List.Name}</h2>
-            {sharing && (
-              <section aria-label="Who can see this">
-                <h3>Who can see this</h3>
-                <p>
-                  The owner always sees their requests. Viewers and sharing
-                  managers can coordinate gifts.
-                </p>
-                {sharing.CanEdit ? (
-                  <form
-                    key={JSON.stringify(sharing.Access)}
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const f = new FormData(e.currentTarget);
-                      const access = people
-                        .filter((p) => f.get(p.ID))
-                        .map((p) => ({ user: p.ID, role: f.get(p.ID) }));
-                      run(async () => {
-                        await api("set_sharing", {
-                          list: body.List.ID,
-                          access,
-                        });
-                        const retainsAccess =
-                          owner || access.some((a) => a.user === me.User.ID);
-                        if (retainsAccess)
-                          setSharing(
-                            await api("sharing", { list: body.List.ID }),
-                          );
-                        else {
-                          setView(null);
-                          setSharing(null);
-                        }
-                        await loadLists();
-                      });
-                    }}
-                  >
-                    {people
-                      .filter((p) => p.ID !== body.List.OwnerID)
-                      .map((p) => (
-                        <label key={p.ID}>
-                          {p.Name}
-                          <select
-                            name={p.ID}
-                            aria-label={"Access for " + p.Name}
-                            defaultValue={
-                              sharing.Access.find((a) => a.UserID === p.ID)
-                                ?.Role || ""
-                            }
-                          >
-                            <option value="">No access</option>
-                            <option value="viewer">Viewer</option>
-                            <option value="manager">Sharing manager</option>
-                          </select>
-                        </label>
-                      ))}
-                    <button>Save sharing</button>
-                  </form>
-                ) : (
-                  <>
-                    <p>
-                      {owner && !body.List.Archived && !sharing.HasEnabledManager
-                        ? "Only a sharing manager can share this list, and none is set."
-                        : "Sharing is read only."}
-                    </p>
-                    <ul>
-                      {sharing.Access.map((a) => (
-                        <li key={a.UserID}>
-                          {people.find((p) => p.ID === a.UserID)?.Name} ·{" "}
-                          {a.Role === "manager" ? "Sharing manager" : "Viewer"}
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                )}
-              </section>
-            )}
-
-            <p>
-              {body.List.Occasion}
+            <h1>{body.List.Name}</h1>
+            <p className="meta">
+              List by {ownerLabel(body.List.OwnerID, people, me)} · {body.List.Occasion}
               {body.List.Archived ? " · Read only" : ""} · {body.Count} items
             </p>
+            {sharing && (
+              <details className="sharing">
+                <summary>Sharing</summary>
+                <section aria-label="Who can see this">
+                  <h3>Who can see this</h3>
+                  <p>
+                    The owner always sees their requests. Viewers and sharing
+                    managers can coordinate gifts.
+                  </p>
+                  {sharing.CanEdit ? (
+                    <form
+                      key={JSON.stringify(sharing.Access)}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const f = new FormData(e.currentTarget);
+                        const access = people
+                          .filter((p) => f.get(p.ID))
+                          .map((p) => ({ user: p.ID, role: f.get(p.ID) }));
+                        run(async () => {
+                          await api("set_sharing", {
+                            list: body.List.ID,
+                            access,
+                          });
+                          const retainsAccess =
+                            owner || access.some((a) => a.user === me.User.ID);
+                          if (retainsAccess)
+                            setSharing(
+                              await api("sharing", { list: body.List.ID }),
+                            );
+                          else location.replace(home);
+                        });
+                      }}
+                    >
+                      {people.some(
+                        (p, idx) =>
+                          people.findIndex((other) => other.Name === p.Name) !==
+                          idx,
+                      ) && (
+                        <p>
+                          Accounts with the same name have account numbers. An
+                          administrator can give them distinct display names.
+                        </p>
+                      )}
+                      {people
+                        .filter((p) => p.ID !== body.List.OwnerID)
+                        .map((p) => (
+                          <label key={p.ID}>
+                            {personLabel(p, people, me)}
+                            <select
+                              name={p.ID}
+                              aria-label={
+                                "Access for " + personLabel(p, people, me)
+                              }
+                              defaultValue={
+                                sharing.Access.find((a) => a.UserID === p.ID)
+                                  ?.Role || ""
+                              }
+                            >
+                              <option value="">No access</option>
+                              <option value="viewer">Viewer</option>
+                              <option value="manager">Sharing manager</option>
+                            </select>
+                          </label>
+                        ))}
+                      <button>Save sharing</button>
+                    </form>
+                  ) : (
+                    <>
+                      <p>
+                        {owner &&
+                        !body.List.Archived &&
+                        !sharing.HasEnabledManager
+                          ? "Only a sharing manager can share this list, and none is set."
+                          : "Sharing is read only."}
+                      </p>
+                      <ul>
+                        {sharing.Access.map((a) => (
+                          <li key={a.UserID}>
+                            {personLabel(
+                              people.find((p) => p.ID === a.UserID) || {
+                                ID: a.UserID,
+                                Name: "Account",
+                              },
+                              people,
+                              me,
+                            )}{" "}
+                            ·{" "}
+                            {a.Role === "manager"
+                              ? "Sharing manager"
+                              : "Viewer"}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                </section>
+              </details>
+            )}
+
             {owner && (
               <div className="row">
                 <button
@@ -344,287 +402,302 @@ function App() {
                 </button>
               </div>
             )}
+            {!body.List.Archived && !deleted && (
+              <button
+                onClick={() => {
+                  setEditing(null);
+                  setRequest(empty);
+                  setShowForm(true);
+                }}
+              >
+                {owner ? "Add item" : "Add surprise"}
+              </button>
+            )}
             {body.Items.map((i) => (
               <article key={i.ID} aria-label={i.Name}>
-                <h3>{i.Name}</h3>
-                <p>
-                  {i.Price} · Quantity {i.Quantity} · Priority {i.Priority}
-                </p>
-                {i.Note && <p className="note">{i.Note}</p>}
-                {safeLink(i.Link) && (
-                  <a
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    href={safeLink(i.Link)}
-                  >
-                    Product link
-                  </a>
-                )}
-                {safeLink(i.Image) && (
-                  <a
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    href={safeLink(i.Image)}
-                  >
-                    Image link
-                  </a>
-                )}
-                {!owner && (
-                  <p>
-                    {i.Surprise ? "Surprise · " : ""}
-                    {i.RemovedByOwner ? "Removed by owner · " : ""}
-                    {i.BuyerID ? `Bought by ${i.BuyerName}` : "Available"}
-                  </p>
-                )}
-                {!body.List.Archived && (
-                  <div className="row">
-                    {owner ? (
-                      deleted ? (
-                        <button
-                          onClick={() =>
-                            run(() =>
-                              mutate("restore_request", {
-                                list: body.List.ID,
-                                item: i.ID,
-                              }),
-                            )
-                          }
-                        >
-                          Restore
-                        </button>
-                      ) : (
-                        <>
-                          <button
-                            aria-label={"Increase priority for " + i.Name}
-                            disabled={i.Priority >= 1000000}
-                            onClick={() =>
-                              run(() =>
-                                mutate("update_request", {
-                                  list: body.List.ID,
-                                  item: i.ID,
-                                  request: {
-                                    ...pick(i),
-                                    Priority: i.Priority + 1,
-                                  },
-                                }),
-                              )
-                            }
-                          >
-                            ↑ More wanted
-                          </button>
-                          <button
-                            aria-label={"Decrease priority for " + i.Name}
-                            disabled={i.Priority === 0}
-                            onClick={() =>
-                              run(() =>
-                                mutate("update_request", {
-                                  list: body.List.ID,
-                                  item: i.ID,
-                                  request: {
-                                    ...pick(i),
-                                    Priority: i.Priority - 1,
-                                  },
-                                }),
-                              )
-                            }
-                          >
-                            ↓ Less wanted
-                          </button>
-                          <button
-                            onClick={() => {
-                              setEditing(i.ID);
-                              setRequest(pick(i));
-                              setShowForm(true);
-                            }}
-                          >
-                            Edit
-                          </button>
+                <details className="item-details">
+                  <summary>
+                    <h3>
+                      <span>{i.Name}</span>
+                      <span className="item-meta">
+                        {[
+                          i.Price,
+                          i.Quantity > 1 ? `Quantity ${i.Quantity}` : "",
+                          !owner && i.Surprise ? "Surprise" : "",
+                          !owner && i.RemovedByOwner ? "Removed by owner" : "",
+                          !owner && i.BuyerID ? `Bought by ${i.BuyerName}` : "",
+                        ]
+                          .filter(Boolean)
+                          .map((label, index) => (
+                            <React.Fragment key={index}>
+                              {index > 0 && " · "}
+                              <span>{label}</span>
+                            </React.Fragment>
+                          ))}
+                      </span>
+                    </h3>
+                  </summary>
+                  <div className="item-extra">
+                    <p>
+                      Quantity {i.Quantity} · Priority {i.Priority}
+                    </p>
+                    {i.Note && <p className="note">{i.Note}</p>}
+                    {safeLink(i.Link) && (
+                      <a
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        href={safeLink(i.Link)}
+                      >
+                        Product link
+                      </a>
+                    )}
+                    {safeLink(i.Image) && (
+                      <a
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        href={safeLink(i.Image)}
+                      >
+                        Image link
+                      </a>
+                    )}
+                    {!body.List.Archived && owner && (
+                      <div className="row">
+                        {deleted ? (
                           <button
                             onClick={() =>
                               run(() =>
-                                mutate("delete_request", {
+                                mutate("restore_request", {
                                   list: body.List.ID,
                                   item: i.ID,
                                 }),
                               )
                             }
                           >
-                            Delete
+                            Restore
                           </button>
-                        </>
-                      )
-                    ) : (
-                      <>
-                        {!i.BuyerID && (
-                          <button
-                            onClick={() =>
-                              run(() =>
-                                mutate("claim", {
-                                  list: body.List.ID,
-                                  item: i.ID,
-                                }),
-                              )
-                            }
-                          >
-                            Mark bought
-                          </button>
-                        )}
-                        {i.BuyerID === me.User.ID && (
-                          <button
-                            onClick={() =>
-                              run(() =>
-                                mutate("release_claim", {
-                                  list: body.List.ID,
-                                  item: i.ID,
-                                }),
-                              )
-                            }
-                          >
-                            Release claim
-                          </button>
-                        )}
-                        {i.Surprise &&
-                          !i.RemovedByOwner &&
-                          i.CreatorID === me.User.ID && (
+                        ) : (
+                          <>
+                            <button
+                              aria-label={"Increase priority for " + i.Name}
+                              disabled={i.Priority >= 1000000}
+                              onClick={() =>
+                                run(() =>
+                                  mutate("update_request", {
+                                    list: body.List.ID,
+                                    item: i.ID,
+                                    request: {
+                                      ...pick(i),
+                                      Priority: i.Priority + 1,
+                                    },
+                                  }),
+                                )
+                              }
+                            >
+                              ↑ More wanted
+                            </button>
+                            <button
+                              aria-label={"Decrease priority for " + i.Name}
+                              disabled={i.Priority === 0}
+                              onClick={() =>
+                                run(() =>
+                                  mutate("update_request", {
+                                    list: body.List.ID,
+                                    item: i.ID,
+                                    request: {
+                                      ...pick(i),
+                                      Priority: i.Priority - 1,
+                                    },
+                                  }),
+                                )
+                              }
+                            >
+                              ↓ Less wanted
+                            </button>
+                            <button
+                              onClick={() => {
+                                setEditing(i.ID);
+                                setRequest(pick(i));
+                                setShowForm(true);
+                              }}
+                            >
+                              Edit
+                            </button>
                             <button
                               onClick={() =>
                                 run(() =>
-                                  mutate("delete_surprise", {
+                                  mutate("delete_request", {
                                     list: body.List.ID,
                                     item: i.ID,
                                   }),
                                 )
                               }
                             >
-                              Delete surprise
+                              Delete
                             </button>
-                          )}
-                      </>
+                          </>
+                        )}
+                      </div>
+                    )}
+                    {!body.List.Archived &&
+                      !owner &&
+                      i.Surprise &&
+                      !i.RemovedByOwner &&
+                      i.CreatorID === me.User.ID && (
+                        <button
+                          onClick={() =>
+                            run(() =>
+                              mutate("delete_surprise", {
+                                list: body.List.ID,
+                                item: i.ID,
+                              }),
+                            )
+                          }
+                        >
+                          Delete surprise
+                        </button>
+                      )}
+                  </div>
+                </details>
+                {!body.List.Archived && !owner && (
+                  <div className="item-action">
+                    {!i.BuyerID && (
+                      <button
+                        onClick={() =>
+                          run(() =>
+                            mutate("claim", {
+                              list: body.List.ID,
+                              item: i.ID,
+                            }),
+                          )
+                        }
+                      >
+                        Mark bought
+                      </button>
+                    )}
+                    {i.BuyerID === me.User.ID && (
+                      <button
+                        onClick={() =>
+                          run(() =>
+                            mutate("release_claim", {
+                              list: body.List.ID,
+                              item: i.ID,
+                            }),
+                          )
+                        }
+                      >
+                        Release claim
+                      </button>
                     )}
                   </div>
                 )}
               </article>
             ))}
-            <div className="row">
-              <button
-                disabled={page === 0}
-                onClick={() =>
-                  run(async () => {
-                    setPage(page - 20);
-                    await load(body.List.ID, deleted, page - 20);
-                  })
-                }
-              >
-                Previous items
-              </button>
-              <button
-                disabled={page + body.Items.length >= body.Count}
-                onClick={() =>
-                  run(async () => {
-                    setPage(page + 20);
-                    await load(body.List.ID, deleted, page + 20);
-                  })
-                }
-              >
-                More items
-              </button>
-            </div>
-            {!body.List.Archived && !deleted && (
-              <>
+            {(page > 0 || page + body.Items.length < body.Count) && (
+              <div className="row">
                 <button
-                  onClick={() => {
+                  disabled={page === 0}
+                  onClick={() =>
+                    run(async () => {
+                      setPage(page - 20);
+                      await load(body.List.ID, deleted, page - 20);
+                    })
+                  }
+                >
+                  Previous items
+                </button>
+                <button
+                  disabled={page + body.Items.length >= body.Count}
+                  onClick={() =>
+                    run(async () => {
+                      setPage(page + 20);
+                      await load(body.List.ID, deleted, page + 20);
+                    })
+                  }
+                >
+                  More items
+                </button>
+              </div>
+            )}
+            {!body.List.Archived && !deleted && showForm && (
+              <form
+                aria-label="Item details"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  run(async () => {
+                    await mutate(
+                      editing
+                        ? "update_request"
+                        : owner
+                          ? "add_request"
+                          : "add_surprise",
+                      {
+                        list: body.List.ID,
+                        item: editing || undefined,
+                        request,
+                      },
+                    );
+                    setShowForm(false);
                     setEditing(null);
                     setRequest(empty);
-                    setShowForm(true);
-                  }}
-                >
-                  {owner ? "Add item" : "Add surprise"}
+                  });
+                }}
+              >
+                <h3>
+                  {editing ? "Edit item" : owner ? "New item" : "New surprise"}
+                </h3>
+                {[
+                  "Name",
+                  "Link",
+                  "Price",
+                  "Note",
+                  "Image",
+                  "Quantity",
+                  "Priority",
+                ].map((k) => (
+                  <label key={k}>
+                    {k}
+                    {k === "Note" ? (
+                      <textarea
+                        value={request[k]}
+                        onChange={(e) =>
+                          setRequest({ ...request, [k]: e.target.value })
+                        }
+                      />
+                    ) : (
+                      <input
+                        autoFocus={k === "Name"}
+                        required={k === "Name" || k === "Quantity"}
+                        type={
+                          ["Quantity", "Priority"].includes(k)
+                            ? "number"
+                            : ["Link", "Image"].includes(k)
+                              ? "url"
+                              : "text"
+                        }
+                        min={k === "Quantity" ? 1 : 0}
+                        max={k === "Priority" ? 1000000 : undefined}
+                        value={request[k]}
+                        onChange={(e) =>
+                          setRequest({
+                            ...request,
+                            [k]: ["Quantity", "Priority"].includes(k)
+                              ? Number(e.target.value)
+                              : e.target.value,
+                          })
+                        }
+                      />
+                    )}
+                  </label>
+                ))}
+                <button>Save item</button>
+                <button type="button" onClick={() => setShowForm(false)}>
+                  Cancel
                 </button>
-                {showForm && (
-                  <form
-                    aria-label="Item details"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      run(async () => {
-                        await mutate(
-                          editing
-                            ? "update_request"
-                            : owner
-                              ? "add_request"
-                              : "add_surprise",
-                          {
-                            list: body.List.ID,
-                            item: editing || undefined,
-                            request,
-                          },
-                        );
-                        setShowForm(false);
-                        setEditing(null);
-                        setRequest(empty);
-                      });
-                    }}
-                  >
-                    <h3>
-                      {editing
-                        ? "Edit item"
-                        : owner
-                          ? "New item"
-                          : "New surprise"}
-                    </h3>
-                    {[
-                      "Name",
-                      "Link",
-                      "Price",
-                      "Note",
-                      "Image",
-                      "Quantity",
-                      "Priority",
-                    ].map((k) => (
-                      <label key={k}>
-                        {k}
-                        {k === "Note" ? (
-                          <textarea
-                            value={request[k]}
-                            onChange={(e) =>
-                              setRequest({ ...request, [k]: e.target.value })
-                            }
-                          />
-                        ) : (
-                          <input
-                            required={k === "Name" || k === "Quantity"}
-                            type={
-                              ["Quantity", "Priority"].includes(k)
-                                ? "number"
-                                : ["Link", "Image"].includes(k)
-                                  ? "url"
-                                  : "text"
-                            }
-                            min={k === "Quantity" ? 1 : 0}
-                            max={k === "Priority" ? 1000000 : undefined}
-                            value={request[k]}
-                            onChange={(e) =>
-                              setRequest({
-                                ...request,
-                                [k]: ["Quantity", "Priority"].includes(k)
-                                  ? Number(e.target.value)
-                                  : e.target.value,
-                              })
-                            }
-                          />
-                        )}
-                      </label>
-                    ))}
-                    <button>Save item</button>
-                    <button type="button" onClick={() => setShowForm(false)}>
-                      Cancel
-                    </button>
-                  </form>
-                )}
-              </>
+              </form>
             )}
             {owner && !body.List.Archived && (
               <details>
-                <summary>Edit list and sharing</summary>
+                <summary>Edit list</summary>
                 <form
                   key={body.List.ID}
                   onSubmit={(e) => {
@@ -637,7 +710,6 @@ function App() {
                         date: f.get("date"),
                       });
                       await load();
-                      await loadLists();
                     });
                   }}
                 >
@@ -660,9 +732,10 @@ function App() {
             )}
           </section>
         )}
-        {me.Admin && (
-          <details>
-            <summary>Administration</summary>
+        {adminScreen && !me.Admin && <p role="alert">Access denied.</p>}
+        {adminScreen && me.Admin && (
+          <section>
+            <h2>Administration</h2>
             <p>
               Default sharing managers apply to new lists and existing active
               lists that nobody can share. Administration grants no list access.
@@ -729,14 +802,14 @@ function App() {
                           value={p.ID}
                           defaultChecked={u.DefaultManagers.includes(p.ID)}
                         />
-                        {p.Name}
+                        {personLabel(p, people, me)}
                       </label>
                     ))}
                 </fieldset>
                 <button>Save settings for {u.Name}</button>
               </form>
             ))}
-          </details>
+          </section>
         )}
       </fieldset>
     </main>
