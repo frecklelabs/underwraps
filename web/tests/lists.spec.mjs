@@ -171,6 +171,55 @@ test("long unbroken content wraps in both phone caller views", async ({
   }
 });
 
+test.describe("desktop wish list", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("uses two capped columns on the dedicated list page", async ({ page }) => {
+    await login(page, "Owner");
+    await page.getByText("Create a list", { exact: true }).click();
+    await page.getByLabel("List name", { exact: true }).fill("Desktop gifts");
+    const future = new Date();
+    future.setUTCDate(future.getUTCDate() + 2);
+    await page
+      .getByLabel("Occasion date", { exact: true })
+      .fill(future.toISOString().slice(0, 10));
+    await page.getByRole("button", { name: "Create list", exact: true }).click();
+    await open(page, "Desktop gifts");
+    await expect(page).toHaveURL(/\?list=\d+$/);
+    const deepLink = page.url();
+    const names = ["First gift", "Second gift", "Third gift"];
+    for (const [index, name] of names.entries()) {
+      await add(page, name, 3 - index);
+    }
+
+    await page.goto(deepLink);
+    await expect(
+      page.getByRole("region", { name: "Lists", exact: true }),
+    ).toHaveCount(0);
+    const items = selected(page).getByRole("article");
+    await expect(items).toHaveCount(3);
+    const [first, second, third] = await Promise.all(
+      (await items.all()).map((item) => item.boundingBox()),
+    );
+    expect(second.x).toBeGreaterThan(first.x + first.width);
+    expect(second.y).toBe(first.y);
+    expect(second.width).toBeCloseTo(first.width);
+    expect(third.x).toBe(first.x);
+    expect(third.y).toBeGreaterThan(first.y);
+    const listBox = await selected(page).boundingBox();
+    expect(listBox.width).toBeGreaterThan(760);
+    expect(listBox.width).toBeLessThanOrEqual(1120);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const [phoneFirst, phoneSecond] = await Promise.all(
+      [items.nth(0).boundingBox(), items.nth(1).boundingBox()],
+    );
+    expect(phoneSecond.x).toBe(phoneFirst.x);
+    expect(phoneSecond.y).toBeGreaterThan(phoneFirst.y);
+    await expect(page).toHaveURL(deepLink);
+  });
+});
+
 test("phone owner and second person preserve secrecy through coordination and archive", async ({
   browser,
 }) => {

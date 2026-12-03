@@ -149,7 +149,7 @@ function App() {
       </main>
     );
   return (
-    <main>
+    <main className={body ? "list-page" : undefined}>
       {!listID && (
         <header>
           <h1>Under Wraps</h1>
@@ -269,7 +269,7 @@ function App() {
           </>
         )}
         {body && (
-          <section aria-label="Selected list">
+          <section className="selected-list" aria-label="Selected list">
             <h1>{body.List.Name}</h1>
             <p className="meta">
               List by {ownerLabel(body.List.OwnerID, people, me)} · {body.List.Occasion}
