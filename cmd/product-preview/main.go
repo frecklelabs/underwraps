@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -14,14 +17,41 @@ import (
 )
 
 const previewAddress = "127.0.0.1:8081"
+const previewTokenEnv = "UW_PREVIEW_CALLER_TOKEN"
+
+type callerToken string
+
+func parseCallerToken(raw string) (callerToken, error) {
+	encoding := base64.RawURLEncoding.Strict()
+	if len(raw) == encoding.EncodedLen(32) {
+		decoded, err := encoding.DecodeString(raw)
+		if err == nil && len(decoded) == 32 && encoding.EncodeToString(decoded) == raw {
+			return callerToken(raw), nil
+		}
+	}
+	return "", errors.New("preview caller credential missing or invalid")
+}
+
+func (token callerToken) authorizes(headers http.Header) bool {
+	values := headers.Values("Authorization")
+	if token == "" || len(values) != 1 {
+		return false
+	}
+	presented, ok := strings.CutPrefix(values[0], "Bearer ")
+	return ok && subtle.ConstantTimeCompare([]byte(presented), []byte(token)) == 1
+}
 
 func main() {
+	token, err := parseCallerToken(os.Getenv(previewTokenEnv))
+	if err != nil {
+		log.Fatal(err)
+	}
 	fetcher, err := productpreview.New(nil, nil)
 	if err != nil {
 		log.Fatal("preview initialization failed")
 	}
 	server := &http.Server{
-		Addr: previewAddress, Handler: previewHandler(fetcher.Fetch),
+		Addr: previewAddress, Handler: previewHandler(token, fetcher.Fetch),
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 3 * time.Second,
 		WriteTimeout: 15 * time.Second, MaxHeaderBytes: 4096,
 		ErrorLog: log.New(io.Discard, "", 0),
@@ -31,7 +61,7 @@ func main() {
 	}
 }
 
-func previewHandler(fetch func(context.Context, string) (productpreview.Preview, error)) http.Handler {
+func previewHandler(token callerToken, fetch func(context.Context, string) (productpreview.Preview, error)) http.Handler {
 	slots := make(chan struct{}, 2)
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		response.Header().Set("Cache-Control", "no-store")
@@ -47,6 +77,11 @@ func previewHandler(fetch func(context.Context, string) (productpreview.Preview,
 		}
 		if request.Header.Get("Content-Type") != "application/json" || request.Header.Get("Origin") != "" {
 			http.Error(response, "unsupported request", http.StatusUnsupportedMediaType)
+			return
+		}
+		if !token.authorizes(request.Header) {
+			response.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(response, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		select {
