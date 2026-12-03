@@ -78,10 +78,10 @@ func (s *Store) migrate() error {
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 3 {
-		return fmt.Errorf("database schema %d is newer than supported schema 3", version)
+	if version > 4 {
+		return fmt.Errorf("database schema %d is newer than supported schema 4", version)
 	}
-	if version == 3 {
+	if version == 4 {
 		return nil
 	}
 	tx, err := s.db.Begin()
@@ -100,7 +100,12 @@ func (s *Store) migrate() error {
 			return err
 		}
 	}
-	if _, err = tx.Exec(schemaV3); err != nil {
+	if version < 3 {
+		if _, err = tx.Exec(schemaV3); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(schemaV4); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -151,12 +156,18 @@ func (s *Store) admin(ctx context.Context, v Identity) error {
 
 // Register records only the verified caller. Disabled identities cannot reactivate themselves.
 func (s *Store) Register(ctx context.Context, v Identity, name string) (User, error) {
+	return s.register(ctx, v, name, false)
+}
+
+func (s *Store) register(ctx context.Context, v Identity, name string, refreshName bool) (User, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !validIdentity(v) || name == "" {
+	if !validIdentity(v) || (name == "" && !refreshName) {
 		return User{}, ErrInvalid
 	}
-	_, err := s.db.ExecContext(ctx, "INSERT INTO users(issuer,subject,name) VALUES(?,?,?) ON CONFLICT(issuer,subject) DO NOTHING", v.Issuer, v.Subject, name)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO users(issuer,subject,name,keep_name) VALUES(?,?,COALESCE(NULLIF(?,''),'Member'),0)
+		ON CONFLICT(issuer,subject) DO UPDATE SET name=excluded.name
+		WHERE ? AND ? != '' AND users.disabled=0 AND users.keep_name=0 AND users.name!=excluded.name`, v.Issuer, v.Subject, name, refreshName, name)
 	if err != nil {
 		return User{}, err
 	}
@@ -225,12 +236,16 @@ func (s *Store) Users(ctx context.Context, v Identity) ([]User, error) {
 	return out, nil
 }
 func (s *Store) SetUser(ctx context.Context, v Identity, id int64, name string, disabled, canShareOwn bool, managers []int64) error {
+	return s.SetUserSettings(ctx, v, id, &name, false, disabled, canShareOwn, managers)
+}
+
+func (s *Store) SetUserSettings(ctx context.Context, v Identity, id int64, name *string, followProvider, disabled, canShareOwn bool, managers []int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.admin(ctx, v); err != nil {
 		return err
 	}
-	if name == "" {
+	if name != nil && (*name == "" || followProvider) {
 		return ErrInvalid
 	}
 	actor, err := s.user(ctx, v)
@@ -279,7 +294,9 @@ func (s *Store) SetUser(ctx context.Context, v Identity, id int64, name string, 
 			return ErrInvalid
 		}
 	}
-	r, err := tx.ExecContext(ctx, "UPDATE users SET name=?,disabled=?,can_share_own=? WHERE id=?", name, disabled, canShareOwn, id)
+	r, err := tx.ExecContext(ctx, `UPDATE users SET
+		keep_name=CASE WHEN ? THEN 0 WHEN ? IS NOT NULL AND name != ? THEN 1 ELSE keep_name END,
+		name=COALESCE(?,name),disabled=?,can_share_own=? WHERE id=?`, followProvider, name, name, name, disabled, canShareOwn, id)
 	if err = changed(r, err); err != nil {
 		return err
 	}
@@ -326,4 +343,9 @@ DROP TABLE shares;
 DROP TABLE memberships;
 DROP TABLE groups;
 PRAGMA user_version=2;
+`
+
+const schemaV4 = `
+ALTER TABLE users ADD COLUMN keep_name INTEGER NOT NULL DEFAULT 1 CHECK(keep_name IN (0,1));
+PRAGMA user_version=4;
 `

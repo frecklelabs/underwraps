@@ -449,7 +449,7 @@ func TestPersistenceAndMigration(t *testing.T) {
 	if view.Owner.Items[0].ID != i.ID {
 		t.Fatal("lost record")
 	}
-	_, err = s.db.Exec("PRAGMA user_version=4")
+	_, err = s.db.Exec("PRAGMA user_version=5")
 	must(t, err)
 	_, err = Open(Config{Path: f.path, Timezone: "America/Chicago", Clock: time.Now})
 	if err == nil {

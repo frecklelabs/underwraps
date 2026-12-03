@@ -27,12 +27,13 @@ import (
 
 type authorization struct{ Subject, Nonce, Challenge string }
 type testIssuer struct {
-	server   *httptest.Server
-	key      *rsa.PrivateKey
-	mu       sync.Mutex
-	codes    map[string]authorization
-	mode     string
-	userInfo http.HandlerFunc
+	server      *httptest.Server
+	key         *rsa.PrivateKey
+	mu          sync.Mutex
+	codes       map[string]authorization
+	mode        string
+	profileName any
+	userInfo    http.HandlerFunc
 }
 
 func newIssuer(t *testing.T) *testIssuer {
@@ -86,6 +87,7 @@ func newIssuer(t *testing.T) *testIssuer {
 			a, ok := f.codes[r.Form.Get("code")]
 			delete(f.codes, r.Form.Get("code"))
 			mode := f.mode
+			profileName := f.profileName
 			f.mu.Unlock()
 			hash := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
 			if !ok || base64.RawURLEncoding.EncodeToString(hash[:]) != a.Challenge {
@@ -93,6 +95,9 @@ func newIssuer(t *testing.T) *testIssuer {
 				return
 			}
 			claims := f.claims(a.Subject, "browser")
+			if profileName != nil {
+				claims["display_name"] = profileName
+			}
 			claims["nonce"] = a.Nonce
 			switch mode {
 			case "nonce":
@@ -282,6 +287,106 @@ func (f *fixture) mcp(t *testing.T, token, op string, args any, status int) []by
 	}
 	return w.Body.Bytes()
 }
+func TestBrowserDisplayName(t *testing.T) {
+	f := newFixture(t)
+	f.s.cfg.DisplayNameClaim = "display_name"
+	setClaim := func(value any) {
+		f.issuer.mu.Lock()
+		defer f.issuer.mu.Unlock()
+		f.issuer.profileName = value
+	}
+	type userView struct{ ID, Name string }
+	readUser := func(cookie *http.Cookie) userView {
+		var result struct{ Account struct{ User userView } }
+		if err := json.Unmarshal(f.http(t, cookie, "", "me", nil, 200), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.Account.User
+	}
+	admin, csrf := f.login(t, "owner")
+	setClaim("  Example Display  ")
+	originalSession, _ := f.login(t, "third")
+	original := readUser(originalSession)
+	if original.Name != "Example Display" {
+		t.Fatal(original)
+	}
+	setClaim(map[string]string{"unexpected": "object"})
+	_, _ = f.login(t, "third")
+	if fallback := readUser(originalSession); fallback.Name != "Third" || fallback.ID != original.ID {
+		t.Fatal(fallback)
+	}
+	userID := original.ID
+	f.http(t, admin, csrf, "set_user", map[string]any{"user": userID}, 200)
+	setClaim("New Provider Name")
+	_, _ = f.login(t, "third")
+	f.mcp(t, f.issuer.sign(t, f.issuer.claims("third", "mcp")), "lists", map[string]any{}, 200)
+	if got := readUser(originalSession); got.Name != "New Provider Name" {
+		t.Fatal(got)
+	}
+	f.http(t, admin, csrf, "set_user", map[string]any{"user": userID, "name": "Pinned Local Name"}, 200)
+	memberSession, memberCSRF := f.login(t, "third")
+	f.http(t, memberSession, memberCSRF, "set_user", map[string]any{"user": userID, "follow_provider_name": true}, 404)
+	f.http(t, admin, "", "set_user", map[string]any{"user": userID, "follow_provider_name": true}, 403)
+	adminToken := f.issuer.sign(t, f.issuer.claims("owner", "mcp"))
+	if result := f.mcp(t, adminToken, "set_user", map[string]any{"user": userID, "follow_provider_name": true}, 200); !bytes.Contains(result, []byte(`"isError":true`)) {
+		t.Fatal(string(result))
+	}
+	setClaim("Another Provider Name")
+	_, _ = f.login(t, "third")
+	if got := readUser(originalSession); got.Name != "Pinned Local Name" {
+		t.Fatal(got)
+	}
+	f.http(t, admin, csrf, "set_user", map[string]any{"user": userID, "follow_provider_name": true}, 200)
+	if got := readUser(originalSession); got.Name != "Pinned Local Name" {
+		t.Fatal(got)
+	}
+	_, _ = f.login(t, "third")
+	if got := readUser(originalSession); got.Name != "Another Provider Name" {
+		t.Fatal(got)
+	}
+}
+
+func TestMCPSetUserRequiresName(t *testing.T) {
+	f := newFixture(t)
+	admin, csrf := f.login(t, "owner")
+	third, _ := f.login(t, "third")
+	var account struct {
+		Account struct{ User struct{ ID string } }
+	}
+	if err := json.Unmarshal(f.http(t, third, "", "me", nil, 200), &account); err != nil {
+		t.Fatal(err)
+	}
+	userID := account.Account.User.ID
+	f.http(t, admin, csrf, "set_user", map[string]any{"user": userID, "name": "Local Name", "disabled": true, "can_share_own": true, "default_managers": []string{"2"}}, 200)
+	before := f.http(t, admin, csrf, "users", nil, 200)
+	adminToken := f.issuer.sign(t, f.issuer.claims("owner", "mcp"))
+	for _, args := range []map[string]any{{"user": userID}, {"user": userID, "name": ""}} {
+		result := f.mcp(t, adminToken, "set_user", args, 200)
+		if !bytes.Contains(result, []byte(`"isError":true`)) || !bytes.Contains(result, []byte("invalid input")) {
+			t.Fatal(string(result))
+		}
+		if after := f.http(t, admin, csrf, "users", nil, 200); !bytes.Equal(before, after) {
+			t.Fatal("invalid MCP call changed account settings")
+		}
+	}
+}
+
+func TestBrowserNameFallback(t *testing.T) {
+	for _, test := range []struct {
+		preferred, display, name, want string
+	}{
+		{"", `"Label"`, `"Standard"`, "Standard"},
+		{"display_name", `"  "`, `"Standard"`, "Standard"},
+		{"display_name", "null", `"Standard"`, "Standard"},
+		{"display_name", `"` + strings.Repeat("x", 201) + `"`, `"Standard"`, "Standard"},
+		{"display_name", `123`, `" "`, ""},
+	} {
+		if got := browserName(map[string]json.RawMessage{"display_name": json.RawMessage(test.display), "name": json.RawMessage(test.name)}, test.preferred); got != test.want {
+			t.Errorf("browserName(%q, %s, %s) = %q, want %q", test.preferred, test.display, test.name, got, test.want)
+		}
+	}
+}
+
 func TestOIDCLoginAndSessions(t *testing.T) {
 	f := newFixture(t)
 	cookie, csrf := f.login(t, "owner")
