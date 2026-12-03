@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 let csrf = "";
@@ -19,7 +19,6 @@ const empty = {
   Note: "",
   Image: "",
   Quantity: 1,
-  Priority: 0,
 };
 function safeLink(value) {
   try {
@@ -72,6 +71,10 @@ function App() {
     [sharing, setSharing] = useState(null);
   const body = view?.owner || view?.member;
   const owner = !!view?.owner;
+  const canOrder = owner && !deleted && !body.List.Archived && body.Count > 1;
+  const drag = useRef(null);
+  const [drop, setDrop] = useState(null);
+  const [orderMessage, setOrderMessage] = useState("");
   async function run(fn) {
     setBusy(true);
     setError("");
@@ -122,6 +125,65 @@ function App() {
   async function mutate(op, args) {
     await api(op, args);
     await load();
+  }
+  async function move(item, target, after, offset = page) {
+    setOrderMessage("");
+    await api("move_request", { list: body.List.ID, item: item.ID, target, after });
+    await load(body.List.ID, false, offset);
+    setPage(offset);
+    setOrderMessage(`Moved ${item.Name}.`);
+  }
+  function step(item, index, direction) {
+    return run(async () => {
+      const indexOnPage = index + direction;
+      const after = direction > 0;
+      if (body.Items[indexOnPage]) return move(item, body.Items[indexOnPage].ID, after);
+      const adjacent = await api("detail", {
+        list: body.List.ID,
+        offset: page + indexOnPage,
+        limit: 1,
+      });
+      const target = adjacent.owner?.Items[0];
+      if (target) await move(item, target.ID, after, page + direction * 20);
+    });
+  }
+  function dropAt(active) {
+    const row = document.elementFromPoint(active.x, active.y)?.closest("[data-order-item]");
+    const target = row?.dataset.orderItem;
+    if (!target || target === active.item.ID) return null;
+    const bounds = row.getBoundingClientRect();
+    return { target, after: active.y >= bounds.top + bounds.height / 2 };
+  }
+  function startDrag(event, item) {
+    if (!event.isPrimary || event.button !== 0 || drag.current) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = { item, pointer: event.pointerId, x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY };
+  }
+  function trackDrag(event) {
+    const active = drag.current;
+    if (!active || active.pointer !== event.pointerId) return;
+    active.x = event.clientX;
+    active.y = event.clientY;
+    if (active.moving || Math.hypot(active.x - active.startX, active.y - active.startY) < 6) return;
+    active.moving = true;
+    function frame() {
+      if (drag.current !== active) return;
+      if (active.y < 56) window.scrollBy(0, -10);
+      else if (active.y > window.innerHeight - 56) window.scrollBy(0, 10);
+      const next = dropAt(active);
+      setDrop((previous) => previous?.target === next?.target && previous?.after === next?.after ? previous : next);
+      requestAnimationFrame(frame);
+    }
+    frame();
+  }
+  function endDrag(event, commit) {
+    const active = drag.current;
+    if (!active || active.pointer !== event.pointerId) return;
+    drag.current = null;
+    setDrop(null);
+    if (!commit || !active.moving) return;
+    const destination = dropAt({ ...active, x: event.clientX, y: event.clientY });
+    if (destination) run(() => move(active.item, destination.target, destination.after));
   }
   if (!ready)
     return (
@@ -413,8 +475,19 @@ function App() {
                 {owner ? "Add item" : "Add surprise"}
               </button>
             )}
-            {body.Items.map((i) => (
-              <article key={i.ID} aria-label={i.Name}>
+            {canOrder && <p className="order-help">Drag to reorder, or use Move up and Move down in an item’s details.</p>}
+            <span role="status" className="order-status">{orderMessage}</span>
+            {body.Items.map((i, index) => (
+              <article key={i.ID} aria-label={i.Name} data-order-item={canOrder ? i.ID : undefined}
+                className={drop?.target === i.ID ? (drop.after ? "drop-after" : "drop-before") : undefined}>
+                {canOrder && (
+                  <span className="order-handle" aria-hidden="true"
+                    onPointerDown={(event) => startDrag(event, i)}
+                    onPointerMove={trackDrag}
+                    onPointerUp={(event) => endDrag(event, true)}
+                    onPointerCancel={(event) => endDrag(event, false)}
+                    onLostPointerCapture={(event) => endDrag(event, false)}>⠿</span>
+                )}
                 <details className="item-details">
                   <summary>
                     <h3>
@@ -438,9 +511,7 @@ function App() {
                     </h3>
                   </summary>
                   <div className="item-extra">
-                    <p>
-                      Quantity {i.Quantity} · Priority {i.Priority}
-                    </p>
+                    <p>Quantity {i.Quantity}</p>
                     {i.Note && <p className="note">{i.Note}</p>}
                     {safeLink(i.Link) && (
                       <a
@@ -477,42 +548,12 @@ function App() {
                           </button>
                         ) : (
                           <>
-                            <button
-                              aria-label={"Increase priority for " + i.Name}
-                              disabled={i.Priority >= 1000000}
-                              onClick={() =>
-                                run(() =>
-                                  mutate("update_request", {
-                                    list: body.List.ID,
-                                    item: i.ID,
-                                    request: {
-                                      ...pick(i),
-                                      Priority: i.Priority + 1,
-                                    },
-                                  }),
-                                )
-                              }
-                            >
-                              ↑ More wanted
-                            </button>
-                            <button
-                              aria-label={"Decrease priority for " + i.Name}
-                              disabled={i.Priority === 0}
-                              onClick={() =>
-                                run(() =>
-                                  mutate("update_request", {
-                                    list: body.List.ID,
-                                    item: i.ID,
-                                    request: {
-                                      ...pick(i),
-                                      Priority: i.Priority - 1,
-                                    },
-                                  }),
-                                )
-                              }
-                            >
-                              ↓ Less wanted
-                            </button>
+                            {canOrder && <>
+                              <button aria-label={"Move up: " + i.Name} disabled={page + index === 0}
+                                onClick={() => step(i, index, -1)}>↑ Move up</button>
+                              <button aria-label={"Move down: " + i.Name} disabled={page + index + 1 >= body.Count}
+                                onClick={() => step(i, index, 1)}>↓ Move down</button>
+                            </>}
                             <button
                               onClick={() => {
                                 setEditing(i.ID);
@@ -652,7 +693,6 @@ function App() {
                   "Note",
                   "Image",
                   "Quantity",
-                  "Priority",
                 ].map((k) => (
                   <label key={k}>
                     {k}
@@ -668,19 +708,18 @@ function App() {
                         autoFocus={k === "Name"}
                         required={k === "Name" || k === "Quantity"}
                         type={
-                          ["Quantity", "Priority"].includes(k)
+                          k === "Quantity"
                             ? "number"
                             : ["Link", "Image"].includes(k)
                               ? "url"
                               : "text"
                         }
-                        min={k === "Quantity" ? 1 : 0}
-                        max={k === "Priority" ? 1000000 : undefined}
+                        min={k === "Quantity" ? 1 : undefined}
                         value={request[k]}
                         onChange={(e) =>
                           setRequest({
                             ...request,
-                            [k]: ["Quantity", "Priority"].includes(k)
+                            [k]: k === "Quantity"
                               ? Number(e.target.value)
                               : e.target.value,
                           })

@@ -78,10 +78,10 @@ func (s *Store) migrate() error {
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 2 {
-		return fmt.Errorf("database schema %d is newer than supported schema 2", version)
+	if version > 3 {
+		return fmt.Errorf("database schema %d is newer than supported schema 3", version)
 	}
-	if version == 2 {
+	if version == 3 {
 		return nil
 	}
 	tx, err := s.db.Begin()
@@ -95,12 +95,25 @@ func (s *Store) migrate() error {
 			return err
 		}
 	}
-	_, err = tx.Exec(schemaV2)
-	if err != nil {
+	if version < 2 {
+		if _, err = tx.Exec(schemaV2); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(schemaV3); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
+
+const schemaV3 = `
+WITH ranked AS MATERIALIZED (
+    SELECT id, row_number() OVER (PARTITION BY list_id ORDER BY priority DESC, id ASC) AS position
+    FROM items WHERE surprise=0
+)
+UPDATE items SET priority=(SELECT position FROM ranked WHERE ranked.id=items.id) WHERE surprise=0;
+PRAGMA user_version=3;
+`
 
 const schema = `
 CREATE TABLE users(id INTEGER PRIMARY KEY,issuer TEXT NOT NULL,subject TEXT NOT NULL,name TEXT NOT NULL,disabled INTEGER NOT NULL DEFAULT 0,UNIQUE(issuer,subject));

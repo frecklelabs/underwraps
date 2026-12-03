@@ -290,7 +290,7 @@ func TestSchemaV1Upgrade(t *testing.T) {
 	must(t, s.db.QueryRow("SELECT count(*) FROM claims").Scan(&claims))
 	must(t, s.db.QueryRow("SELECT count(*) FROM coordination").Scan(&history))
 	must(t, s.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name IN ('groups','memberships','shares')").Scan(&groups))
-	if version != 2 || claims != 1 || history != 1 || groups != 0 {
+	if version != 3 || claims != 1 || history != 1 || groups != 0 {
 		t.Fatal(version, claims, history, groups)
 	}
 	var enabled bool

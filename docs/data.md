@@ -1,4 +1,4 @@
-# Data boundary and schema (schema version 2)
+# Data boundary and schema (schema version 3)
 
 `internal/data` alone imports the SQLite driver and `database/sql`, opens the file,
 and runs migrations. `Store.db` is unexported. No operation returns SQL, handles,
@@ -23,7 +23,7 @@ review; it is not a sandbox against someone editing the guard itself.
 | default_managers | User/manager pair; applied to future lists |
 | lists | ID, owner, name, occasion date, owner-visible creation/update times and revision |
 | list_access | List/user pair, viewer or manager role, active marker |
-| items | Random 63-bit ID, list, creator, surprise flag, original requested fields, priority, creation/update times, revision, deleted marker |
+| items | Random 63-bit ID, list, creator, surprise flag, original requested fields, request position in the legacy priority column, creation/update times, revision, deleted marker |
 | claims | Item key, buyer and active marker; an atomic upsert wins only when unclaimed |
 | coordination | Append-only item/actor/action/time history of claim and release transitions |
 
@@ -46,9 +46,10 @@ The only lifecycle operations are `Open(Config)` and `Close()`.
 | CreateList | Caller owns it; copies enabled default managers |
 | UpdateList | Active-list owner; changes request metadata, not access |
 | Lists | Authorized discovery, active/archive filter, summary counts, stable occasion/ID order, bounded offset/limit |
-| ListDetail | Owner or active per-list viewer/manager; priority descending then item ID ascending |
+| ListDetail | Owner or active per-list viewer/manager; ascending request position, then viewer-only surprises |
 | DeletedItems | Owner only; original requested-item fields, no coordination projection |
 | AddRequest, UpdateRequest, DeleteRequest, RestoreRequest | Active-list owner; bounded to list and requested-item ID; return OwnerItem |
+| MoveRequest | Active-list owner; atomically moves a request before or after another active request; independent of claims and surprises |
 | AddSurprise | Active-list authorized non-owner; returns new hidden ID |
 | Claim, ReleaseClaim | Active-list authorized non-owner; self-claim rejected; only buyer can release |
 | DeleteSurprise | Active-list creator, still authorized non-owner; soft deletion |
@@ -60,7 +61,7 @@ hidden IDs use the same `ErrMissing`. Visibility is checked before page/input
 validation. A known authorized archived list returns `ErrArchived` on mutations;
 unauthorized list IDs still return `ErrMissing`. Pages require offset >= 0 and
 1 <= limit <= 100. Errors expose no buyer data. Request validation requires a
-nonblank name, positive quantity and nonnegative priority; prices are display
+nonblank name and positive quantity; prices are display
 strings, not currency arithmetic. URLs are stored, never fetched by this package.
 
 `View` contains exactly one of `OwnerView` and `MemberView`; the other JSON field

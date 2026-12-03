@@ -10,8 +10,9 @@ Default managers are applied on list creation. Managers can change per-list
 grants; owners can never become viewers/managers of their own list. If an owner
 cannot share, the last manager cannot be removed. Archived sharing is frozen.
 
-Requested items have a name, link, price, note, image, quantity and owner-selected
-priority. Authorized viewers other than the owner can mark an item bought, see
+Requested items have a name, link, price, note, image and quantity. List order
+expresses priority; owners can drag requests or use accessible move controls.
+Authorized viewers other than the owner can mark an item bought, see
 who bought it, and add surprise items to avoid duplicate purchases. The owner
 never sees claims, buyers or surprise items, including after the occasion.
 
