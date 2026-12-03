@@ -102,14 +102,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		send(w, 400, map[string]string{"error": "invalid input"})
 		return
 	}
-	var a arguments
-	if decode(raw, &a) != nil {
-		send(w, 400, map[string]string{"error": "invalid input"})
-		return
-	}
 	p := sess.Principal
 	p.Admin = account.Admin
-	out, err := s.operate(r.Context(), p, op, a)
+	out, err := s.operateBrowser(r.Context(), p, op, raw)
 	if err != nil {
 		code, message := publicError(err)
 		send(w, code, map[string]string{"error": message})
