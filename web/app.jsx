@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 let csrf = "";
@@ -20,6 +20,8 @@ const empty = {
   Image: "",
   Quantity: 1,
 };
+const mostWantedCount = 3;
+const giftFilters = [["", "All"], ["available", "Still available"], ["bought", "Bought"]];
 function safeLink(value) {
   try {
     const u = new URL(value);
@@ -59,6 +61,7 @@ function App() {
     [error, setError] = useState(""),
     [lists, setLists] = useState([]),
     [view, setView] = useState(null),
+    [filter, setFilter] = useState(""),
     [deleted, setDeleted] = useState(false),
     [listPage, setListPage] = useState(0),
     [page, setPage] = useState(0),
@@ -68,13 +71,26 @@ function App() {
     [showForm, setShowForm] = useState(false),
     [users, setUsers] = useState(null),
     [people, setPeople] = useState([]),
-    [sharing, setSharing] = useState(null);
+    [sharing, setSharing] = useState(null),
+    [sharingOpen, setSharingOpen] = useState(false);
   const body = view?.owner || view?.member;
   const owner = !!view?.owner;
+  const itemCount = owner ? body?.Count : body?.MatchingCount;
   const canOrder = owner && !deleted && !body.List.Archived && body.Count > 1;
+  const sharingDialog = useRef(null);
   const drag = useRef(null);
+  const orderFocus = useRef(null);
   const [drop, setDrop] = useState(null);
   const [orderMessage, setOrderMessage] = useState("");
+  useLayoutEffect(() => {
+    if (busy || !orderFocus.current) return;
+    const { id, direction } = orderFocus.current;
+    orderFocus.current = null;
+    const row = document.querySelector(`[data-order-item="${CSS.escape(String(id))}"]`);
+    const actions = row?.querySelector(".order-actions");
+    const preferred = actions?.querySelector(`[data-order-direction="${direction}"]:enabled`);
+    (preferred ?? actions?.querySelector("button:enabled"))?.focus();
+  }, [busy]);
   async function run(fn) {
     setBusy(true);
     setError("");
@@ -89,14 +105,22 @@ function App() {
   async function loadLists(arch = archive, offset = listPage) {
     setLists(await api("lists", { archived: arch, offset, limit: 20 }));
   }
-  async function load(id = body?.List.ID, del = deleted, offset = page) {
+  async function load(id = body?.List.ID, del = deleted, offset = page, giftFilter = filter) {
     if (!id) return;
     const v = await api(del ? "deleted" : "detail", {
       list: id,
       offset,
       limit: 20,
+      ...(giftFilter ? { filter: giftFilter } : {}),
     });
+    if (offset > 0 && v.member && offset >= v.member.MatchingCount) {
+      const lastPage = Math.floor(Math.max(0, v.member.MatchingCount - 1) / 20) * 20;
+      await load(id, del, lastPage, giftFilter);
+      return;
+    }
     setView(del ? { owner: v } : v);
+    setPage(offset);
+    setFilter(giftFilter);
     setSharing(await api("sharing", { list: id }));
     setPeople(await api("people"));
   }
@@ -130,21 +154,26 @@ function App() {
     setOrderMessage("");
     await api("move_request", { list: body.List.ID, item: item.ID, target, after });
     await load(body.List.ID, false, offset);
-    setPage(offset);
     setOrderMessage(`Moved ${item.Name}.`);
   }
   function step(item, index, direction) {
     return run(async () => {
       const indexOnPage = index + direction;
       const after = direction > 0;
-      if (body.Items[indexOnPage]) return move(item, body.Items[indexOnPage].ID, after);
-      const adjacent = await api("detail", {
-        list: body.List.ID,
-        offset: page + indexOnPage,
-        limit: 1,
-      });
-      const target = adjacent.owner?.Items[0];
-      if (target) await move(item, target.ID, after, page + direction * 20);
+      let target = body.Items[indexOnPage];
+      let offset = page;
+      if (!target) {
+        const adjacent = await api("detail", {
+          list: body.List.ID,
+          offset: page + indexOnPage,
+          limit: 1,
+        });
+        target = adjacent.owner?.Items[0];
+        offset += direction * 20;
+      }
+      if (!target) return;
+      await move(item, target.ID, after, offset);
+      orderFocus.current = { id: item.ID, direction };
     });
   }
   function dropAt(active) {
@@ -210,6 +239,18 @@ function App() {
         </a>
       </main>
     );
+  const groups = new Map();
+  if (body) {
+    body.Items.forEach((item, index) => {
+      const rank = owner ? (deleted ? 0 : page + index + 1) : item.Rank;
+      const group = deleted ? "Deleted requests"
+        : item.RemovedByOwner ? "Removed by owner"
+        : item.Surprise ? "Surprises"
+        : rank <= mostWantedCount ? "Most wanted" : "Also on the list";
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push({ item, index, rank });
+    });
+  }
   return (
     <main className={body ? "list-page" : undefined}>
       {!listID && (
@@ -238,7 +279,7 @@ function App() {
           ← {archive ? "Archived lists" : "Wish lists"}
         </a>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && !sharingOpen && <p role="alert">{error}</p>}
       <fieldset disabled={busy}>
         {!listID && !adminScreen && (
           <>
@@ -332,14 +373,29 @@ function App() {
         )}
         {body && (
           <section className="selected-list" aria-label="Selected list">
-            <h1>{body.List.Name}</h1>
-            <p className="meta">
-              List by {ownerLabel(body.List.OwnerID, people, me)} · {body.List.Occasion}
-              {body.List.Archived ? " · Read only" : ""} · {body.Count} items
-            </p>
+            <header className="list-heading">
+              <div>
+                <h1>{body.List.Name}</h1>
+                <p className="meta">
+                  {owner ? "Your list" : `${ownerLabel(body.List.OwnerID, people, me)}’s list`}
+                  {" · "}{body.List.Occasion}{" · "}
+                  {owner ? `${body.Count} items` : `${body.BoughtCount} of ${body.Count} bought`}
+                  {body.List.Archived && " · Read only"}
+                </p>
+              </div>
+              {sharing && <button onClick={() => {
+                setError("");
+                sharingDialog.current.showModal();
+                setSharingOpen(true);
+              }}>Sharing</button>}
+            </header>
             {sharing && (
-              <details className="sharing">
-                <summary>Sharing</summary>
+              <dialog className="sharing" ref={sharingDialog} aria-label="Sharing" onClose={() => {
+                setSharingOpen(false);
+                setError("");
+              }}>
+                <button onClick={() => sharingDialog.current.close()}>Close sharing</button>
+                {error && sharingOpen && <p role="alert">{error}</p>}
                 <section aria-label="Who can see this">
                   <h3>Who can see this</h3>
                   <p>
@@ -433,7 +489,7 @@ function App() {
                     </>
                   )}
                 </section>
-              </details>
+              </dialog>
             )}
 
             {owner && (
@@ -443,7 +499,6 @@ function App() {
                   onClick={() =>
                     run(async () => {
                       setDeleted(false);
-                      setPage(0);
                       await load(body.List.ID, false, 0);
                     })
                   }
@@ -455,7 +510,6 @@ function App() {
                   onClick={() =>
                     run(async () => {
                       setDeleted(true);
-                      setPage(0);
                       await load(body.List.ID, true, 0);
                     })
                   }
@@ -464,182 +518,180 @@ function App() {
                 </button>
               </div>
             )}
-            {!body.List.Archived && !deleted && (
-              <button
-                onClick={() => {
-                  setEditing(null);
-                  setRequest(empty);
-                  setShowForm(true);
-                }}
-              >
-                {owner ? "Add item" : "Add surprise"}
-              </button>
+            {owner ? (!deleted && <p className="order-help">Only you see this order. Gift givers see it top to bottom.</p>) : (
+              <div className="row gift-filters" role="group" aria-label="Filter gifts">
+                {giftFilters.map(([value, label]) => (
+                  <button key={value} aria-pressed={filter === value}
+                    onClick={() => run(() => load(body.List.ID, false, 0, value))}>{label}</button>
+                ))}
+              </div>
             )}
-            {canOrder && <p className="order-help">Drag to reorder, or use Move up and Move down in an item’s details.</p>}
+            {!owner && itemCount === 0 && <p>Nothing here with this filter.</p>}
             <span role="status" className="order-status">{orderMessage}</span>
-            {body.Items.map((i, index) => (
-              <article key={i.ID} aria-label={i.Name} data-order-item={canOrder ? i.ID : undefined}
-                className={drop?.target === i.ID ? (drop.after ? "drop-after" : "drop-before") : undefined}>
-                {canOrder && (
-                  <span className="order-handle" aria-hidden="true"
-                    onPointerDown={(event) => startDrag(event, i)}
-                    onPointerMove={trackDrag}
-                    onPointerUp={(event) => endDrag(event, true)}
-                    onPointerCancel={(event) => endDrag(event, false)}
-                    onLostPointerCapture={(event) => endDrag(event, false)}>⠿</span>
-                )}
-                <details className="item-details">
-                  <summary>
-                    <h3>
-                      <span>{i.Name}</span>
-                      <span className="item-meta">
-                        {[
-                          i.Price,
-                          i.Quantity > 1 ? `Quantity ${i.Quantity}` : "",
-                          !owner && i.Surprise ? "Surprise" : "",
-                          !owner && i.RemovedByOwner ? "Removed by owner" : "",
-                          !owner && i.BuyerID ? `Bought by ${i.BuyerName}` : "",
-                        ]
-                          .filter(Boolean)
-                          .map((label, index) => (
-                            <React.Fragment key={index}>
-                              {index > 0 && " · "}
-                              <span>{label}</span>
-                            </React.Fragment>
-                          ))}
-                      </span>
-                    </h3>
-                  </summary>
-                  <div className="item-extra">
-                    <p>Quantity {i.Quantity}</p>
-                    {i.Note && <p className="note">{i.Note}</p>}
-                    {safeLink(i.Link) && (
-                      <a
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        href={safeLink(i.Link)}
-                      >
-                        Product link
-                      </a>
-                    )}
-                    {safeLink(i.Image) && (
-                      <a
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        href={safeLink(i.Image)}
-                      >
-                        Image link
-                      </a>
-                    )}
-                    {!body.List.Archived && owner && (
-                      <div className="row">
-                        {deleted ? (
-                          <button
-                            onClick={() =>
-                              run(() =>
-                                mutate("restore_request", {
-                                  list: body.List.ID,
-                                  item: i.ID,
-                                }),
-                              )
-                            }
-                          >
-                            Restore
-                          </button>
-                        ) : (
-                          <>
-                            {canOrder && <>
-                              <button aria-label={"Move up: " + i.Name} disabled={page + index === 0}
-                                onClick={() => step(i, index, -1)}>↑ Move up</button>
-                              <button aria-label={"Move down: " + i.Name} disabled={page + index + 1 >= body.Count}
-                                onClick={() => step(i, index, 1)}>↓ Move down</button>
-                            </>}
-                            <button
-                              onClick={() => {
-                                setEditing(i.ID);
-                                setRequest(pick(i));
-                                setShowForm(true);
-                              }}
+            {["Most wanted", "Also on the list", "Removed by owner", "Surprises", "Deleted requests"].map((group) => groups.has(group) && (
+              <section key={group} className="rank-group" aria-label={group}>
+                <h2>{group}</h2>
+                {groups.get(group).map(({ item: i, index, rank }) => {
+                  const bought = !owner && !!i.BuyerID;
+                  const boughtByYou = bought && i.BuyerID === me.User.ID;
+                  const productLink = safeLink(i.Link);
+                  const meta = [i.Quantity > 1 ? `Wants ${i.Quantity}` : "", i.Note].filter(Boolean).join(" · ");
+                  return (
+                    <article key={i.ID} aria-label={i.Name} data-order-item={canOrder ? i.ID : undefined}
+                      className={drop?.target === i.ID ? (drop.after ? "drop-after" : "drop-before") : undefined}>
+                      {canOrder && (
+                        <span className="order-handle" aria-hidden="true"
+                          onPointerDown={(event) => startDrag(event, i)}
+                          onPointerMove={trackDrag}
+                          onPointerUp={(event) => endDrag(event, true)}
+                          onPointerCancel={(event) => endDrag(event, false)}
+                          onLostPointerCapture={(event) => endDrag(event, false)}>⠿</span>
+                      )}
+                      <details className="item-details">
+                        <summary>
+                          {!!rank && <span className={`item-rank${rank <= mostWantedCount ? " top-rank" : ""}`}>
+                            <span aria-hidden="true">{rank}</span>
+                            <span className="order-status">{rank} of {owner ? body.Count : body.RankedCount}</span>
+                          </span>}
+                          <span className="item-copy">
+                            <span className="item-title">
+                              {bought ? <s>{i.Name}</s> : <span>{i.Name}</span>}
+                              {productLink && <a className="item-link" href={productLink} target="_blank" rel="noopener noreferrer"
+                                aria-label={`Open product link for ${i.Name}`} onClick={(event) => event.stopPropagation()}>↗</a>}
+                            </span>
+                            {(meta || (!owner && i.RemovedByOwner)) && <span className="item-meta">
+                              {[meta, !owner && i.RemovedByOwner && "Removed by owner"].filter(Boolean).join(" · ")}
+                            </span>}
+                          </span>
+                        </summary>
+                        <div className="item-extra">
+                          {i.Quantity > 1 && <p>Wants {i.Quantity}</p>}
+                          {i.Price && <p>{i.Price}</p>}
+                          {i.Note && <p className="note">{i.Note}</p>}
+                          {productLink && (
+                            <a
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              href={productLink}
                             >
-                              Edit
-                            </button>
+                              Product link
+                            </a>
+                          )}
+                          {safeLink(i.Image) && (
+                            <a
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              href={safeLink(i.Image)}
+                            >
+                              Image link
+                            </a>
+                          )}
+                          {!body.List.Archived && owner && (
+                            <div className="row">
+                              {deleted ? (
+                                <button
+                                  onClick={() =>
+                                    run(() =>
+                                      mutate("restore_request", {
+                                        list: body.List.ID,
+                                        item: i.ID,
+                                      }),
+                                    )
+                                  }
+                                >
+                                  Restore
+                                </button>
+                              ) : (
+                                <>
+                                  <button
+                                    onClick={() => {
+                                      setEditing(i.ID);
+                                      setRequest(pick(i));
+                                      setShowForm(true);
+                                    }}
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    onClick={() =>
+                                      run(() =>
+                                        mutate("delete_request", {
+                                          list: body.List.ID,
+                                          item: i.ID,
+                                        }),
+                                      )
+                                    }
+                                  >
+                                    Delete
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
+                          {!body.List.Archived &&
+                            !owner &&
+                            i.Surprise &&
+                            !i.RemovedByOwner &&
+                            i.CreatorID === me.User.ID && (
+                              <button
+                                onClick={() =>
+                                  run(() =>
+                                    mutate("delete_surprise", {
+                                      list: body.List.ID,
+                                      item: i.ID,
+                                    }),
+                                  )
+                                }
+                              >
+                                Delete surprise
+                              </button>
+                            )}
+                          {!body.List.Archived && boughtByYou && (
+                            <button onClick={() => run(() => mutate("release_claim", {
+                              list: body.List.ID, item: i.ID,
+                            }))}>Release claim</button>
+                          )}
+                        </div>
+                      </details>
+                      {canOrder && <div className="item-action order-actions">
+                        <button aria-label={"Move up: " + i.Name} data-order-direction={-1} disabled={page + index === 0}
+                          onClick={() => step(i, index, -1)}>↑</button>
+                        <button aria-label={"Move down: " + i.Name} data-order-direction={1} disabled={page + index + 1 >= body.Count}
+                          onClick={() => step(i, index, 1)}>↓</button>
+                      </div>}
+                      {!owner && (bought || !body.List.Archived) && (
+                        <div className="item-action">
+                          {bought ? (
+                            <span className={`bought-pill${boughtByYou ? " bought-by-you" : ""}`}>
+                              {boughtByYou ? "Bought by you" : `Bought by ${i.BuyerName}`}
+                            </span>
+                          ) : (
                             <button
                               onClick={() =>
                                 run(() =>
-                                  mutate("delete_request", {
+                                  mutate("claim", {
                                     list: body.List.ID,
                                     item: i.ID,
                                   }),
                                 )
                               }
                             >
-                              Delete
+                              Mark bought
                             </button>
-                          </>
-                        )}
-                      </div>
-                    )}
-                    {!body.List.Archived &&
-                      !owner &&
-                      i.Surprise &&
-                      !i.RemovedByOwner &&
-                      i.CreatorID === me.User.ID && (
-                        <button
-                          onClick={() =>
-                            run(() =>
-                              mutate("delete_surprise", {
-                                list: body.List.ID,
-                                item: i.ID,
-                              }),
-                            )
-                          }
-                        >
-                          Delete surprise
-                        </button>
+                          )}
+                        </div>
                       )}
-                  </div>
-                </details>
-                {!body.List.Archived && !owner && (
-                  <div className="item-action">
-                    {!i.BuyerID && (
-                      <button
-                        onClick={() =>
-                          run(() =>
-                            mutate("claim", {
-                              list: body.List.ID,
-                              item: i.ID,
-                            }),
-                          )
-                        }
-                      >
-                        Mark bought
-                      </button>
-                    )}
-                    {i.BuyerID === me.User.ID && (
-                      <button
-                        onClick={() =>
-                          run(() =>
-                            mutate("release_claim", {
-                              list: body.List.ID,
-                              item: i.ID,
-                            }),
-                          )
-                        }
-                      >
-                        Release claim
-                      </button>
-                    )}
-                  </div>
-                )}
-              </article>
+                    </article>
+                  );
+                })}
+              </section>
             ))}
-            {(page > 0 || page + body.Items.length < body.Count) && (
+            {(page > 0 || page + body.Items.length < itemCount) && (
               <div className="row">
                 <button
                   disabled={page === 0}
                   onClick={() =>
                     run(async () => {
-                      setPage(page - 20);
                       await load(body.List.ID, deleted, page - 20);
                     })
                   }
@@ -647,10 +699,9 @@ function App() {
                   Previous items
                 </button>
                 <button
-                  disabled={page + body.Items.length >= body.Count}
+                  disabled={page + body.Items.length >= itemCount}
                   onClick={() =>
                     run(async () => {
-                      setPage(page + 20);
                       await load(body.List.ID, deleted, page + 20);
                     })
                   }
@@ -658,6 +709,13 @@ function App() {
                   More items
                 </button>
               </div>
+            )}
+            {!body.List.Archived && !deleted && (
+              <button onClick={() => {
+                setEditing(null);
+                setRequest(empty);
+                setShowForm(true);
+              }}>{owner ? "Add item" : "Add a surprise"}</button>
             )}
             {!body.List.Archived && !deleted && showForm && (
               <form

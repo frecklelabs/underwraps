@@ -33,6 +33,7 @@ type arguments struct {
 	Archived        bool             `json:"archived,omitempty"`
 	Offset          int              `json:"offset,omitempty"`
 	Limit           int              `json:"limit,omitempty"`
+	Filter          string           `json:"filter,omitempty"`
 	User            string           `json:"user,omitempty"`
 	Disabled        bool             `json:"disabled,omitempty"`
 }
@@ -117,6 +118,7 @@ func (s *Server) operate(ctx context.Context, p principal, op string, a argument
 	case "lists":
 		return s.store.Lists(ctx, v, a.Archived, page)
 	case "detail":
+		page.Filter = a.Filter
 		return s.store.ListDetail(ctx, v, list, page)
 	case "deleted":
 		return s.store.DeletedItems(ctx, v, list, page)
