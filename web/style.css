@@ -116,6 +116,23 @@ article {
   border-radius: 12px;
   margin: 0.35rem 0;
 }
+@media (min-width: 960px) {
+  .list-page {
+    max-width: 1120px;
+  }
+  .selected-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 1rem;
+    align-items: start;
+  }
+  .selected-list > :not(article) {
+    grid-column: 1 / -1;
+  }
+  .selected-list > button {
+    justify-self: start;
+  }
+}
 .item-details {
   min-width: 0;
   flex: 1;
