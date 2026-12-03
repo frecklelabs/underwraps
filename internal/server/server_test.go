@@ -26,11 +26,12 @@ import (
 
 type authorization struct{ Subject, Nonce, Challenge string }
 type testIssuer struct {
-	server *httptest.Server
-	key    *rsa.PrivateKey
-	mu     sync.Mutex
-	codes  map[string]authorization
-	mode   string
+	server   *httptest.Server
+	key      *rsa.PrivateKey
+	mu       sync.Mutex
+	codes    map[string]authorization
+	mode     string
+	userInfo http.HandlerFunc
 }
 
 func newIssuer(t *testing.T) *testIssuer {
@@ -43,7 +44,16 @@ func newIssuer(t *testing.T) *testIssuer {
 	f.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			send(w, 200, map[string]any{"issuer": f.server.URL, "authorization_endpoint": f.server.URL + "/authorize", "token_endpoint": f.server.URL + "/token", "jwks_uri": f.server.URL + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}})
+			send(w, 200, map[string]any{"issuer": f.server.URL, "authorization_endpoint": f.server.URL + "/authorize", "token_endpoint": f.server.URL + "/token", "jwks_uri": f.server.URL + "/keys", "userinfo_endpoint": f.server.URL + "/userinfo", "id_token_signing_alg_values_supported": []string{"RS256"}})
+		case "/userinfo", "/redirect-target":
+			f.mu.Lock()
+			handler := f.userInfo
+			f.mu.Unlock()
+			if handler == nil {
+				http.NotFound(w, r)
+				return
+			}
+			handler(w, r)
 		case "/keys":
 			send(w, 200, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &f.key.PublicKey, KeyID: "fixture", Algorithm: "RS256", Use: "sig"}}})
 		case "/authorize":
@@ -117,7 +127,12 @@ func (f *testIssuer) claims(subject, audience string) map[string]any {
 }
 func (f *testIssuer) sign(t *testing.T, c map[string]any) string {
 	t.Helper()
-	signer, e := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: f.key}, (&jose.SignerOptions{}).WithType("JWT"))
+	return f.signType(t, c, "JWT")
+}
+
+func (f *testIssuer) signType(t *testing.T, c map[string]any, typ jose.ContentType) string {
+	t.Helper()
+	signer, e := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: f.key}, (&jose.SignerOptions{}).WithType(typ))
 	if e != nil {
 		t.Fatal(e)
 	}
