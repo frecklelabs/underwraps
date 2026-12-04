@@ -138,6 +138,20 @@ func TestPreviewImportsStayIsolated(t *testing.T) {
 	}
 }
 
+func TestPreviewGzipImportIsFetcherOnly(t *testing.T) {
+	source := []byte(`package fixture; import "compress/gzip"`)
+	for _, path := range []string{"internal/productpreview/fetch.go", "internal/productpreview/fetch_test.go"} {
+		if err := inspect(path, source); err != nil {
+			t.Errorf("%s: rejected gzip import: %v", path, err)
+		}
+	}
+	for _, path := range []string{"internal/productpreview/other.go", "internal/productpreview/nested/fetch.go", "internal/server/fetch.go", "cmd/product-preview/main.go"} {
+		if err := inspect(path, source); err == nil || !strings.Contains(err.Error(), "import compress/gzip outside data boundary") {
+			t.Errorf("%s: want gzip import rejection, got %v", path, err)
+		}
+	}
+}
+
 func TestPreviewTLSFixtureImportsAreTestOnly(t *testing.T) {
 	for _, pkg := range []string{"crypto/tls", "crypto/x509"} {
 		source := []byte(`package fixture; import "` + pkg + `"`)

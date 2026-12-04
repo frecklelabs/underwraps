@@ -102,6 +102,8 @@ func inspect(path string, src []byte) error {
 		}
 		if preview {
 			switch p {
+			case "compress/gzip":
+				permitted = path == "internal/productpreview/fetch.go" || path == "internal/productpreview/fetch_test.go"
 			case "crypto/tls", "crypto/x509":
 				permitted = strings.HasSuffix(path, "_test.go")
 			case "image", "image/jpeg", "image/png", "mime", "net", "net/netip", "regexp", "unicode", "unicode/utf8", "golang.org/x/net/html":
