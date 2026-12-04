@@ -273,10 +273,31 @@ test("Link-first add is explicit, owner-only and leaves the form editable", asyn
     await addItem.click();
     await productLink.fill(example);
     await fill.click();
-    await form.getByRole("button", { name: "Remove image" }).click();
+    const imageCopyURL = "**/api/product_image_url";
+    const delayedCopy = Promise.withResolvers();
+    await owner.route(imageCopyURL, async (route) => {
+      await delayedCopy.promise;
+      if (!route.request().failure()) {
+        await route.fulfill({ json: { image_token: "late-copy", image_preview: "late-preview" } });
+      }
+    }, { times: 1 });
+    try {
+      await imageURL.fill(replacement);
+      const [copy] = await Promise.all([owner.waitForRequest(imageCopyURL), useImageURL.click()]);
+      await expect(form.getByText("Copying image…")).toBeVisible();
+      const [failure] = await Promise.all([
+        owner.waitForEvent("requestfailed", { predicate: (failed) => failed === copy, timeout: 5000 }),
+        form.getByRole("button", { name: "Remove image" }).click(),
+      ]);
+      expect(failure.failure().errorText).toBe("net::ERR_ABORTED");
+    } finally {
+      delayedCopy.resolve();
+    }
     await expect(image).toHaveCount(0);
     await name.fill("No image");
-    expect(await saveAndReadSubmission("No image")).not.toHaveProperty("image_token");
+    const removed = await saveAndReadSubmission("No image");
+    expect(removed).not.toHaveProperty("image_token");
+    expect(removed.request.Image).toBe("");
 
     await addItem.click();
     await productLink.fill(example);
