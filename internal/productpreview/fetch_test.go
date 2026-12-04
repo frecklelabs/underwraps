@@ -11,6 +11,7 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,10 @@ import (
 )
 
 func TestPreviewFixture(t *testing.T) {
+	var diagnostics bytes.Buffer
+	originalLog := log.Writer()
+	log.SetOutput(&diagnostics)
+	t.Cleanup(func() { log.SetOutput(originalLog) })
 	var fixture bytes.Buffer
 	if err := png.Encode(&fixture, image.NewRGBA(image.Rect(0, 0, 640, 320))); err != nil {
 		t.Fatal(err)
@@ -55,6 +60,20 @@ func TestPreviewFixture(t *testing.T) {
 	}
 	if got := fetcher.Coverage(); got != (Coverage{1, 1, 1, 1}) {
 		t.Fatalf("coverage = %+v", got)
+	}
+	if _, err := fetcher.Fetch(t.Context(), "http://shop.example/private-missing?tracker=secret#fragment"); err != ErrUnavailable {
+		t.Fatal("missing page did not return a fixed error")
+	}
+	lines := strings.Split(strings.TrimSpace(diagnostics.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], `product_preview host="shop.example" status=200 bytes=`) ||
+		!strings.Contains(lines[0], "outcome=read name=true price=true image=true image_status=200") ||
+		!strings.Contains(lines[1], `product_preview host="shop.example" status=404 bytes=0 outcome=response_rejected name=false price=false image=false`) {
+		t.Fatal("missing safe preview diagnostics")
+	}
+	for _, private := range []string{"cdn.example", "/start", "catalog", "photo.png", "private-missing", "strip=", "tracker", "secret", "fragment", "Desk Lamp", "29.90", "fixture=drop"} {
+		if strings.Contains(diagnostics.String(), private) {
+			t.Fatal("preview diagnostics included private request or response data")
+		}
 	}
 }
 
