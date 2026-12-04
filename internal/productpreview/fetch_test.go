@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -139,7 +140,7 @@ func TestOpenGraphAndAmbiguousOffers(t *testing.T) {
 	preview, asset := extract([]byte(`<meta property='og:title' content='Lamp &amp; shade'>
 <meta property='og:image' content='/photo.png'><meta property='product:price:amount' content='14.00'>
 <meta property='product:price:currency' content='USD'><meta property='product:price:currency' content='EUR'>
-<script type='application/ld+json'>{"@type":"Product","name":"<b>Ignore</b>","offers":[{"price":1,"priceCurrency":"USD"},{"price":2,"priceCurrency":"EUR"}]}</script>`))
+<script type='application/ld+json'>{"@type":"Product","name":"<b>Ignore</b>","offers":[{"price":1,"priceCurrency":"USD"},{"price":2,"priceCurrency":"EUR"}]}</script>`), nil)
 	if preview.Name != "Lamp & shade" || preview.Price != "" || preview.Currency != "" || asset != "/photo.png" {
 		t.Fatalf("unexpected fallback: %+v, %q", preview, asset)
 	}
@@ -152,11 +153,32 @@ func TestStructuredOfferPrice(t *testing.T) {
 		{"precise", `[{"price":999999999999.0002,"priceCurrency":"USD"},{"price":999999999999.0001,"priceCurrency":"USD"}]`, "999999999999.0001"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			preview, _ := extract([]byte(`<script type="application/ld+json">{"@graph":[{"@type":"Product","offers":` + test.offers + `}]}</script>`))
+			preview, _ := extract([]byte(`<script type="application/ld+json">{"@graph":[{"@type":"Product","offers":`+test.offers+`}]}</script>`), nil)
 			if preview.Price != test.price || preview.Currency != "USD" {
 				t.Fatalf("unexpected offer price: %+v", preview)
 			}
 		})
+	}
+}
+
+func TestProductGroupVariant(t *testing.T) {
+	body := []byte(`<script type="application/ld+json">{"@graph":[{"@type":"ProductGroup","name":"Lamp","image":"/lamp.png",
+"offers":{"@type":"AggregateOffer","lowPrice":9,"priceCurrency":"USD"},"hasVariant":[
+{"@type":"Product","url":"/blue","name":"Blue lamp","offers":{"price":12,"priceCurrency":"USD"}},
+{"@type":"Product","url":"https://other.example/blue","name":"Other lamp"},
+{"@type":"Product","url":"/red","name":"Red lamp"},{"@type":"Product","url":"/red","name":"Another lamp"},
+{"@type":"Product","url":"/lamp?variant=1","name":"Query variant"},
+{"@graph":[{"@type":"Product","url":"/nested","name":"Nested lamp","image":"/nested.png","offers":{"price":15,"priceCurrency":"USD"}}]}]}]}</script>`)
+	for _, test := range []struct{ path, name, price string }{
+		{"/blue", "Blue lamp", "12"},
+		{"/red", "Lamp", "9"},
+		{"/lamp", "Lamp", "9"},
+		{"/nested", "Lamp", "9"},
+	} {
+		preview, asset := extract(body, &url.URL{Scheme: "https", Host: "shop.example", Path: test.path})
+		if preview.Name != test.name || preview.Price != test.price || preview.Currency != "USD" || asset != "/lamp.png" {
+			t.Fatalf("%s: unexpected preview: %+v, %q", test.path, preview, asset)
+		}
 	}
 }
 
