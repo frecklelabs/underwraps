@@ -64,9 +64,10 @@ type previewInput struct {
 }
 
 type previewFields struct {
-	Name       string `json:"name,omitempty"`
-	Price      string `json:"price,omitempty"`
-	ImageToken string `json:"image_token,omitempty"`
+	Name         string `json:"name,omitempty"`
+	Price        string `json:"price,omitempty"`
+	ImageToken   string `json:"image_token,omitempty"`
+	ImagePreview string `json:"image_preview,omitempty"`
 }
 
 func newPreviewClient(rawEndpoint, token string) (*previewClient, error) {
@@ -263,6 +264,9 @@ func (s *Server) productPreview(w http.ResponseWriter, r *http.Request, identity
 	}
 	if len(jpeg) != 0 {
 		fields.ImageToken = s.preview.keepImage(user, id(input.List), productURL, jpeg, s.clock())
+		if fields.ImageToken != "" {
+			fields.ImagePreview = draftImageKey(fields.ImageToken)
+		}
 	}
 	success = fields != (previewFields{})
 	send(w, http.StatusOK, fields)

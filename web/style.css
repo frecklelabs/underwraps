@@ -104,6 +104,12 @@ details {
 .sharing::backdrop {
   background: #29253680;
 }
+.draft-product-image {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  max-height: 12rem;
+}
 .meta {
   margin-top: -0.55rem;
 }

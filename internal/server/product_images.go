@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -74,6 +76,22 @@ func (client *previewClient) takeImage(token string, user, list int64, link stri
 	return image.jpeg
 }
 
+func draftImageKey(token string) string {
+	digest := sha256.Sum256([]byte(token))
+	return base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
+func (client *previewClient) draftImage(key string, list int64, now time.Time) []byte {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	for token, image := range client.images {
+		if image.list == list && now.Before(image.expires) && draftImageKey(token) == key {
+			return image.jpeg
+		}
+	}
+	return nil
+}
+
 func (s *Server) addBrowserRequest(w http.ResponseWriter, r *http.Request, identity data.Identity, user int64, raw []byte) {
 	var input struct {
 		arguments
@@ -94,13 +112,13 @@ func (s *Server) addBrowserRequest(w http.ResponseWriter, r *http.Request, ident
 	} else if err = s.store.RequireActiveListOwner(r.Context(), identity, list); err == nil {
 		jpeg := s.preview.takeImage(input.ImageToken, user, list, normalizePreviewLink(input.Request.Link), s.clock())
 		if len(jpeg) == 0 {
-			send(w, http.StatusConflict, map[string]string{"error": "This product image is no longer available. Uncheck it to save without the image."})
+			send(w, http.StatusConflict, map[string]string{"error": "This product image is no longer available. Remove it to save without the image."})
 			return
 		}
 		item, err = s.store.AddRequestWithImage(r.Context(), identity, list, input.Request, jpeg)
 	}
 	if err == data.ErrProductImageCapacity {
-		send(w, http.StatusConflict, map[string]string{"error": "Product image storage is full. Uncheck the image to save without it."})
+		send(w, http.StatusConflict, map[string]string{"error": "Product image storage is full. Remove the image to save without it."})
 		return
 	}
 	if err != nil {
@@ -114,14 +132,21 @@ func (s *Server) addBrowserRequest(w http.ResponseWriter, r *http.Request, ident
 func (s *Server) productImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	session, ok := s.browser(r)
-	list, item := id(r.PathValue("list")), id(r.PathValue("item"))
+	list, key := id(r.PathValue("list")), r.PathValue("item")
 	site := r.Header.Get("Sec-Fetch-Site")
-	if s.preview == nil || !ok || list == 0 || item == 0 || (site != "" && site != "same-origin" && site != "none") {
+	if s.preview == nil || !ok || list == 0 || (site != "" && site != "same-origin" && site != "none") {
 		http.NotFound(w, r)
 		return
 	}
-	jpeg, err := s.store.ProductImage(r.Context(), session.Principal.Identity, list, item)
-	if err != nil {
+	var jpeg []byte
+	if draft, isDraft := strings.CutPrefix(key, "draft-"); isDraft && len(draft) == 43 {
+		if s.store.RequireActiveListOwner(r.Context(), session.Principal.Identity, list) == nil {
+			jpeg = s.preview.draftImage(draft, list, s.clock())
+		}
+	} else if item := id(key); item != 0 {
+		jpeg, _ = s.store.ProductImage(r.Context(), session.Principal.Identity, list, item)
+	}
+	if len(jpeg) == 0 {
 		http.NotFound(w, r)
 		return
 	}

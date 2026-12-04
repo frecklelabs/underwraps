@@ -75,9 +75,10 @@ never fetches retailer pages or remote images. Manual image URLs remain links
 only. Links allow only HTTP(S), omit credentials, and open with noopener
 and noreferrer. The UI uses React text escaping, never HTML from item fields.
 
-**Fill from link** is off unless both preview settings are present. It
-fills blank name and price fields on the new-item form, with no
-automatic save. The browser-only JSON POST requires a valid session, CSRF and
+Link-first **Add item** is off unless both preview settings are present. Owners
+can add a public link to prefill the editable form or select **Add manually**
+without making a preview request. Neither action saves the item. The
+browser-only JSON POST requires a valid session, CSRF and
 ownership of an active list. Viewers, managers and administrators have no
 bypass. Each account can use up to ten previews in a burst, regaining one
 per minute. Failed and empty results do not spend allowance. At most two
@@ -87,8 +88,10 @@ redirect, browser cookies, list identifiers or user details are sent. The app
 validates dimensions (at most 512 by 512), decodes and re-encodes returned JPEGs
 within a 128 KiB per-image limit. It holds at most 16 pending images in memory;
 a one-use token expires after ten minutes or restart and binds the owner, list
-and normalized link. An image is attached only on explicit save with the image
-option selected. At capacity (256 stored images), save without an image still
+and normalized link. A separate draft image key lets the active list owner see
+the pending image same-origin without putting the save token in the image URL.
+An image is attached on explicit save unless the owner removes it or changes
+the product link. At capacity (256 stored images), save without an image still
 works. With previews enabled, browser adds remove common advertising identifiers
 from the saved product link, preserving other query parameters (such as variant
 selection) and the fragment. Existing links are not rewritten. Authenticated

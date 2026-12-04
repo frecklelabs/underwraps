@@ -73,24 +73,10 @@ func TestProductImageBrowserLifecycle(t *testing.T) {
 	if err := json.Unmarshal(fixture.http(t, owner, csrf, "product_preview", previewInput{List: listID, URL: productURL}, 200), &preview); err != nil || preview.ImageToken == "" {
 		t.Fatal("image preview missing")
 	}
-	request := data.Request{Name: "Gift", Link: pastedURL, Quantity: 1}
-	args := map[string]any{"list": listID, "request": request, "image_token": preview.ImageToken}
-	fixture.http(t, viewer, viewerCSRF, "add_request", args, 404)
-	fixture.http(t, owner, "wrong", "add_request", args, 403)
-	wrongLink := request
-	wrongLink.Link = productURL + "/different"
-	args["request"] = wrongLink
-	fixture.http(t, owner, csrf, "add_request", args, 409)
-	args["request"] = request
-	var item struct{ ID string }
-	if err := json.Unmarshal(fixture.http(t, owner, csrf, "add_request", args, 200), &item); err != nil || item.ID == "" {
-		t.Fatal("save failed")
+	draftPath := "/product-images/" + listID + "/draft-" + preview.ImagePreview
+	if preview.ImagePreview == "" || preview.ImagePreview == preview.ImageToken {
+		t.Fatal("draft image key is missing or exposes the save token")
 	}
-	fixture.http(t, owner, csrf, "add_request", args, 409)
-	if calls != 1 {
-		t.Fatal("save or replay called the fetcher")
-	}
-	path := "/product-images/" + listID + "/" + item.ID
 	get := func(cookie *http.Cookie, path, site string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodGet, path, nil)
@@ -105,6 +91,36 @@ func TestProductImageBrowserLifecycle(t *testing.T) {
 		}
 		return w
 	}
+	get(nil, draftPath, "same-origin", 404)
+	get(viewer, draftPath, "same-origin", 404)
+	get(owner, draftPath, "cross-site", 404)
+	draft := get(owner, draftPath, "same-origin", 200)
+	if draft.Header().Get("Cache-Control") != "no-store" || draft.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatal("unsafe draft image headers")
+	}
+	if _, err := jpeg.Decode(draft.Body); err != nil {
+		t.Fatal("draft response is not JPEG")
+	}
+	request := data.Request{Name: "Gift", Link: pastedURL, Quantity: 1}
+	args := map[string]any{"list": listID, "request": request, "image_token": preview.ImageToken}
+	fixture.http(t, viewer, viewerCSRF, "add_request", args, 404)
+	fixture.http(t, owner, "wrong", "add_request", args, 403)
+	wrongLink := request
+	wrongLink.Link = productURL + "/different"
+	args["request"] = wrongLink
+	fixture.http(t, owner, csrf, "add_request", args, 409)
+	get(owner, draftPath, "same-origin", 200)
+	args["request"] = request
+	var item struct{ ID string }
+	if err := json.Unmarshal(fixture.http(t, owner, csrf, "add_request", args, 200), &item); err != nil || item.ID == "" {
+		t.Fatal("save failed")
+	}
+	fixture.http(t, owner, csrf, "add_request", args, 409)
+	get(owner, draftPath, "same-origin", 404)
+	if calls != 1 {
+		t.Fatal("save or replay called the fetcher")
+	}
+	path := "/product-images/" + listID + "/" + item.ID
 	get(nil, path, "same-origin", 404)
 	get(owner, path, "cross-site", 404)
 	w := get(viewer, path, "same-origin", 200)
