@@ -139,9 +139,24 @@ func TestOpenGraphAndAmbiguousOffers(t *testing.T) {
 	preview, asset := extract([]byte(`<meta property='og:title' content='Lamp &amp; shade'>
 <meta property='og:image' content='/photo.png'><meta property='product:price:amount' content='14.00'>
 <meta property='product:price:currency' content='USD'><meta property='product:price:currency' content='EUR'>
-<script type='application/ld+json'>{"@type":"Product","name":"<b>Ignore</b>","offers":[{"price":1,"priceCurrency":"USD"},{"price":2,"priceCurrency":"USD"}]}</script>`))
+<script type='application/ld+json'>{"@type":"Product","name":"<b>Ignore</b>","offers":[{"price":1,"priceCurrency":"USD"},{"price":2,"priceCurrency":"EUR"}]}</script>`))
 	if preview.Name != "Lamp & shade" || preview.Price != "" || preview.Currency != "" || asset != "/photo.png" {
 		t.Fatalf("unexpected fallback: %+v, %q", preview, asset)
+	}
+}
+
+func TestStructuredOfferPrice(t *testing.T) {
+	for _, test := range []struct{ name, offers, price string }{
+		{"lowest offer", `[{"@type":"Offer","price":10,"priceCurrency":"USD"},{"price":"9.99","priceCurrency":"USD"}]`, "9.99"},
+		{"aggregate", `{"@type":"AggregateOffer","lowPrice":"14.00","highPrice":25,"priceCurrency":"USD"}`, "14.00"},
+		{"precise", `[{"price":999999999999.0002,"priceCurrency":"USD"},{"price":999999999999.0001,"priceCurrency":"USD"}]`, "999999999999.0001"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			preview, _ := extract([]byte(`<script type="application/ld+json">{"@graph":[{"@type":"Product","offers":` + test.offers + `}]}</script>`))
+			if preview.Price != test.price || preview.Currency != "USD" {
+				t.Fatalf("unexpected offer price: %+v", preview)
+			}
+		})
 	}
 }
 
