@@ -28,6 +28,8 @@ type Config struct {
 	GroupsClaim      string
 	DisplayNameClaim string
 	Scopes           []string
+	PreviewURL       string
+	PreviewToken     string
 }
 type principal struct {
 	Admin    bool
@@ -55,9 +57,14 @@ type Server struct {
 	sessions                     map[string]session
 	logins                       map[string]login
 	clock                        func() time.Time
+	preview                      *previewClient
 }
 
 func New(ctx context.Context, c Config, store *data.Store) (*Server, error) {
+	preview, err := newPreviewClient(c.PreviewURL, c.PreviewToken)
+	if err != nil {
+		return nil, err
+	}
 	if c.DisplayNameClaim != "" && c.DisplayNameClaim != "name" && c.DisplayNameClaim != "display_name" {
 		return nil, errors.New("display name claim must be name or display_name")
 	}
@@ -106,7 +113,7 @@ func New(ctx context.Context, c Config, store *data.Store) (*Server, error) {
 	}
 	scopes := []string{oidc.ScopeOpenID, "profile"}
 	scopes = append(scopes, c.Scopes...)
-	return &Server{httpClient: client, cfg: c, store: store, oauth: oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, Endpoint: provider.Endpoint(), RedirectURL: c.Origin + "/auth/callback", Scopes: scopes}, browserVerifier: verifier(c.ClientID), mcpVerifier: verifier(c.MCPAudience), sessions: map[string]session{}, logins: map[string]login{}, clock: time.Now}, nil
+	return &Server{httpClient: client, cfg: c, store: store, oauth: oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, Endpoint: provider.Endpoint(), RedirectURL: c.Origin + "/auth/callback", Scopes: scopes}, browserVerifier: verifier(c.ClientID), mcpVerifier: verifier(c.MCPAudience), sessions: map[string]session{}, logins: map[string]login{}, clock: time.Now, preview: preview}, nil
 }
 func randomToken() string {
 	b := make([]byte, 32)

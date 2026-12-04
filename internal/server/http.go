@@ -83,9 +83,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	}
 	if op == "me" {
 		send(w, 200, struct {
-			Account any
-			CSRF    string
-		}{account, sess.CSRF})
+			Account        any
+			CSRF           string
+			ProductPreview bool `json:",omitempty"`
+		}{account, sess.CSRF, s.preview != nil})
 		return
 	}
 	if op == "logout" {
@@ -103,6 +104,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := sess.Principal
+	if op == "product_preview" {
+		s.productPreview(w, r, p.Identity, account.User.ID, raw)
+		return
+	}
 	p.Admin = account.Admin
 	out, err := s.operateBrowser(r.Context(), p, op, raw)
 	if err != nil {

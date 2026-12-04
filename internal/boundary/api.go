@@ -28,6 +28,7 @@ var operations = map[string]bool{
 	`func (s *Store) DeleteSurprise(ctx context.Context, v Identity, list, item int64) error`:                           true,
 	`func (s *Store) CreateList(ctx context.Context, v Identity, name, date string) (List, error)`:                      true,
 	`func (s *Store) UpdateList(ctx context.Context, v Identity, id int64, name, date string) (List, error)`:            true,
+	`func (s *Store) RequireActiveListOwner(ctx context.Context, v Identity, id int64) error`:                           true,
 	`func (s *Store) ListDetail(ctx context.Context, v Identity, id int64, p Page) (View, error)`:                       true,
 	`func (s *Store) DeletedItems(ctx context.Context, v Identity, id int64, p Page) (OwnerView, error)`:                true,
 	`func (s *Store) Lists(ctx context.Context, v Identity, archived bool, p Page) ([]Summary, error)`:                  true,

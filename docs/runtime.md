@@ -21,6 +21,8 @@ Configure the environment privately:
 | `UW_REQUIRED_GROUP` | Required verified group claim value for sign-in (one string, mandatory) |
 | `UW_ADMINS` | JSON array of exact `{Issuer, Subject}` administrator identities |
 | `UW_ADMIN_GROUPS` | JSON array of verified claim values granting metadata administration |
+| `UW_PREVIEW_URL` | Optional fixed `http://<service>.<namespace>.svc.<cluster-domain>/preview` endpoint, port 80 |
+| `UW_PREVIEW_CALLER_TOKEN` | Optional dedicated 32-byte caller credential in unpadded base64url; identical at the app and fetcher |
 
 The callback is the configured origin plus `/auth/callback`. Configure code flow,
 S256 PKCE, and the needed group scope on the provider. Only asymmetric RS256,
@@ -69,14 +71,24 @@ configured `Origin`. `me` bootstraps the session's CSRF token; all other operati
 require `X-CSRF-Token`. A cross-origin request is rejected even before routing.
 No permissive CORS, forwarded-identity trust, guest flow or local password exists.
 Responses use no-store, no-referrer and a restrictive CSP. Remote images are
-stored as manual links only; neither server nor embedded UI fetches product or
-image URLs. Links allow only HTTP(S), omit credentials, and open with noopener
+stored as manual links only; the embedded UI never fetches product or image
+URLs. Links allow only HTTP(S), omit credentials, and open with noopener
 and noreferrer. The UI uses React text escaping, never HTML from item fields.
 
-The standalone `cmd/product-preview` command is not imported by the app or
-included in its image. It binds only to loopback and accepts `POST /preview`
-with a JSON `url` field; it has no browser caller or deployment. Its fetcher
-uses a single eight-second budget and two slots, returns plain-text fields and
+**Fill from link** is off unless both preview settings are present. This
+increment fills blank name and price fields on the new-item form, with no
+automatic save. The browser-only JSON POST requires a valid session, CSRF and
+ownership of an active list. Viewers, managers and administrators have no
+bypass. Each account can attempt one preview per minute, with at most two
+simultaneous calls per app process. The app sends only the product URL (without
+query or fragment) and the dedicated bearer to the fixed service; no proxy,
+redirect, browser cookies, list identifiers or user details are sent. Any
+returned JPEG is discarded in this increment; the app does not serve or
+hot-link preview images. Keep deployment activation separate from this code.
+
+The separately packaged `cmd/product-preview` fetcher binds to loopback by
+default and accepts `POST /preview` with a JSON `url` field. The fetcher uses
+a single eight-second budget and two slots, returns plain-text fields and
 an optional re-encoded JPEG, and counts admitted attempts and fields found
 without storing URLs or payloads.
 Non-loopback serving requires separate caller authentication, owner authorization

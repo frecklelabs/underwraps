@@ -2,11 +2,12 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 let csrf = "";
-async function api(op, args = {}) {
+async function api(op, args = {}, signal) {
   const r = await fetch("/api/" + op, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
     body: JSON.stringify(args),
+    signal,
   });
   const v = await r.json();
   if (!r.ok) throw Error(v.error);
@@ -55,8 +56,49 @@ function ownerLabel(id, people, me) {
   return person ? personLabel(person, people, me) : "Shared list";
 }
 
+function FillFromLink({ list, draft, setDraft }) {
+  const pending = useRef(null);
+  const [working, setWorking] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+  useEffect(() => () => pending.current?.abort(), []);
+  async function fill() {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setWorking(true);
+    setFeedback(null);
+    try {
+      const result = await api("product_preview", { list, url: draft.Link }, controller.signal);
+      if (controller.signal.aborted) return;
+      setDraft((current) => current.Link !== draft.Link ? current : {
+        ...current,
+        Name: current.Name || result.name || "",
+        Price: current.Price || result.price || "",
+      });
+      setFeedback(result.name || result.price
+        ? "Check the details before saving. You can fill in anything missing."
+        : "No details found. You can still fill them in manually.");
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setFeedback(error.message || "Could not preview this link. Fill in the details manually.");
+      }
+    } finally {
+      pending.current = null;
+      if (!controller.signal.aborted) setWorking(false);
+    }
+  }
+  return <div>
+    <button type="button" disabled={working || !safeLink(draft.Link)} onClick={fill}>
+      {working ? "Looking up link…" : "Fill from link"}
+    </button>
+    <small>Use a public product link, not a private or shared link.</small>
+    <div role="status">{feedback}</div>
+  </div>;
+}
+
 function App() {
   const [me, setMe] = useState(null),
+    [productPreview, setProductPreview] = useState(false),
     [ready, setReady] = useState(false),
     [error, setError] = useState(""),
     [lists, setLists] = useState([]),
@@ -129,6 +171,7 @@ function App() {
       .then((v) => {
         csrf = v.CSRF;
         setMe(v.Account);
+        setProductPreview(v.ProductPreview === true);
         const pendingReturn = sessionStorage.getItem(signInReturnKey);
         sessionStorage.removeItem(signInReturnKey);
         const target = /^\/\?list=(\d+)(&archive=1)?$/.exec(pendingReturn || "");
@@ -752,6 +795,7 @@ function App() {
                   "Image",
                   "Quantity",
                 ].map((k) => (
+                  <React.Fragment key={k}>
                   <label key={k}>
                     {k}
                     {k === "Note" ? (
@@ -785,6 +829,10 @@ function App() {
                       />
                     )}
                   </label>
+                  {k === "Link" && owner && !editing && productPreview && (
+                    <FillFromLink key={request.Link} list={body.List.ID} draft={request} setDraft={setRequest} />
+                  )}
+                  </React.Fragment>
                 ))}
                 <button>Save item</button>
                 <button type="button" onClick={() => setShowForm(false)}>
