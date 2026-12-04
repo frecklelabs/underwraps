@@ -136,8 +136,8 @@ func TestProductPreviewResponse(t *testing.T) {
 				response.Header.Set("Location", "http://other.example.invalid/")
 				return response, nil
 			})
-			got, ok := client.fetch(context.Background(), "https://shop.example.invalid/item")
-			if got != fixture.want || ok != fixture.ok || calls != 1 {
+			got, image, ok := client.fetch(context.Background(), "https://shop.example.invalid/item")
+			if got != fixture.want || len(image) != 0 || ok != fixture.ok || calls != 1 {
 				t.Fatal("unexpected result or outbound call count")
 			}
 		})

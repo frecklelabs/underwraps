@@ -193,12 +193,12 @@ test("Fill from link is explicit, owner-only and leaves the form editable", asyn
     let calls = 0;
     await owner.route("**/api/product_preview", async (route) => {
       calls++;
-      if (calls === 1) {
+      if (calls <= 3) {
         expect(route.request().postDataJSON()).toEqual({
           list: new URL(owner.url()).searchParams.get("list"),
           url: "https://shop.example.invalid/item",
         });
-        await route.fulfill({ json: { name: "Supplier title", price: "USD 12" } });
+        await route.fulfill({ json: { name: "Supplier title", price: "USD 12", image_token: "fixture-token" } });
       } else {
         await route.fulfill({ status: 502, json: { error: "Could not preview this link." } });
       }
@@ -209,14 +209,50 @@ test("Fill from link is explicit, owner-only and leaves the form editable", asyn
     await fill.click();
     await expect(price).toHaveValue("USD 12");
     await expect(name).toHaveValue("My title");
+    const includeImage = form.getByRole("checkbox", { name: "Include product image when saving" });
+    await expect(includeImage).toBeVisible();
+    await expect(includeImage).not.toBeChecked();
     await expect(selected(owner).getByRole("article")).toHaveCount(0);
+    const save = form.getByRole("button", { name: "Save item", exact: true });
+    async function saveAndReadSubmission(itemName) {
+      const [submission] = await Promise.all([
+        owner.waitForRequest("**/api/add_request"),
+        save.click(),
+      ]);
+      await expect(selected(owner).getByRole("article", { name: itemName, exact: true })).toBeVisible();
+      return submission.postDataJSON();
+    }
+    expect(await saveAndReadSubmission("My title")).not.toHaveProperty("image_token");
+
+    let imageSubmission;
+    await owner.route("**/api/add_request", async (route) => {
+      const payload = route.request().postDataJSON();
+      imageSubmission = payload.image_token;
+      delete payload.image_token;
+      await route.continue({ postData: JSON.stringify(payload) });
+    }, { times: 1 });
+    await addItem.click();
+    await link.fill("https://shop.example.invalid/item");
+    await name.fill("With product image");
+    await fill.click();
+    await includeImage.check();
+    await saveAndReadSubmission("With product image");
+    expect(imageSubmission).toBe("fixture-token");
+
+    await addItem.click();
+    await link.fill("https://shop.example.invalid/item");
+    await name.fill("Edited link");
+    await fill.click();
+    await includeImage.check();
     await link.fill("https://shop.example.invalid/other");
+    await expect(includeImage).toHaveCount(0);
     await fill.click();
     await expect(form.getByRole("status")).toHaveText("Could not preview this link.");
-    await expect(name).toHaveValue("My title");
-    await form.getByRole("button", { name: "Save item", exact: true }).click();
-    await expect(selected(owner).getByRole("article", { name: "My title", exact: true })).toBeVisible();
-    expect(calls).toBe(2);
+    await expect(name).toHaveValue("Edited link");
+    const manual = await saveAndReadSubmission("Edited link");
+    expect(manual).not.toHaveProperty("image_token");
+    expect(manual.request.Link).toBe("https://shop.example.invalid/other");
+    expect(calls).toBe(4);
     await login(manager, "Second");
     await open(manager, listName);
     await manager.getByRole("button", { name: "Add a surprise", exact: true }).click();

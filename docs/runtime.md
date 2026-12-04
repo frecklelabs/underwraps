@@ -70,21 +70,28 @@ Every browser API operation uses `POST /api/<operation>` with JSON and the exact
 configured `Origin`. `me` bootstraps the session's CSRF token; all other operations
 require `X-CSRF-Token`. A cross-origin request is rejected even before routing.
 No permissive CORS, forwarded-identity trust, guest flow or local password exists.
-Responses use no-store, no-referrer and a restrictive CSP. Remote images are
-stored as manual links only; the embedded UI never fetches product or image
-URLs. Links allow only HTTP(S), omit credentials, and open with noopener
+Responses use no-store, no-referrer and a restrictive CSP. The embedded UI
+never fetches retailer pages or remote images. Manual image URLs remain links
+only. Links allow only HTTP(S), omit credentials, and open with noopener
 and noreferrer. The UI uses React text escaping, never HTML from item fields.
 
-**Fill from link** is off unless both preview settings are present. This
-increment fills blank name and price fields on the new-item form, with no
+**Fill from link** is off unless both preview settings are present. It
+fills blank name and price fields on the new-item form, with no
 automatic save. The browser-only JSON POST requires a valid session, CSRF and
 ownership of an active list. Viewers, managers and administrators have no
 bypass. Each account can attempt one preview per minute, with at most two
 simultaneous calls per app process. The app sends only the product URL (without
 query or fragment) and the dedicated bearer to the fixed service; no proxy,
-redirect, browser cookies, list identifiers or user details are sent. Any
-returned JPEG is discarded in this increment; the app does not serve or
-hot-link preview images. Keep deployment activation separate from this code.
+redirect, browser cookies, list identifiers or user details are sent. The app
+validates dimensions (at most 512 by 512), decodes and re-encodes returned JPEGs
+within a 128 KiB per-image limit. It holds at most 16 pending images in memory;
+a one-use token expires after ten minutes or restart and binds the owner, list
+and normalized link. An image is attached only on explicit save with the image
+option selected. At capacity (256 stored images), save without an image still
+works. Authenticated same-origin image requests recheck list access and serve
+only non-deleted requested items with an unchanged product link and no manual
+image override. Images never enter MCP responses or surprise records. Keep
+deployment activation separate from this code.
 
 The separately packaged `cmd/product-preview` fetcher binds to loopback by
 default and accepts `POST /preview` with a JSON `url` field. The fetcher uses

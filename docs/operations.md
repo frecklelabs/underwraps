@@ -39,6 +39,14 @@ for integrity, reopened, and exercised in the browser. The original stays v2.
 Version 4 marks all existing names as pinned without changing them. Newly
 created accounts follow the browser sign-in name by default.
 
+With product preview enabled, the app creates an optional `product_images`
+table in the same SQLite database and saves each selected JPEG in the same
+transaction as its item. The table is included in existing database backups.
+It does not change `user_version` or the existing tables; older v4 binaries
+ignore it. Starting without preview configuration leaves it untouched and
+disables image delivery. Disabling preview or soft-deleting an item retains
+its image data; there is no automated eviction.
+
 Before allowing a v4 image to deploy, stop the previous writer and preserve a private
 pre-migration backup of the **whole database and any journal/WAL companions**.
 Verify the backup on a separate recovery copy using a controlled tool inside the

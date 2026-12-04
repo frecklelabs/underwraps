@@ -26,7 +26,7 @@ func (s *Store) AddRequest(ctx context.Context, v Identity, list int64, r Reques
 	if err != nil {
 		return OwnerItem{}, err
 	}
-	return s.insert(ctx, list, u, r, false)
+	return s.insert(ctx, s.db, list, u, r, false)
 }
 func (s *Store) AddSurprise(ctx context.Context, v Identity, list int64, r Request) (int64, error) {
 	s.mu.Lock()
@@ -38,10 +38,15 @@ func (s *Store) AddSurprise(ctx context.Context, v Identity, list int64, r Reque
 	if u == l.OwnerID {
 		return 0, ErrMissing
 	}
-	i, err := s.insert(ctx, list, u, r, true)
+	i, err := s.insert(ctx, s.db, list, u, r, true)
 	return i.ID, err
 }
-func (s *Store) insert(ctx context.Context, list, u int64, r Request, surprise bool) (OwnerItem, error) {
+
+type itemInserter interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (s *Store) insert(ctx context.Context, db itemInserter, list, u int64, r Request, surprise bool) (OwnerItem, error) {
 	if !validRequest(r) {
 		return OwnerItem{}, ErrInvalid
 	}
@@ -50,7 +55,7 @@ func (s *Store) insert(ctx context.Context, list, u int64, r Request, surprise b
 		return OwnerItem{}, err
 	}
 	now := s.now()
-	err = s.db.QueryRowContext(ctx, `INSERT INTO items(id,list_id,creator_id,surprise,name,link,price,note,image,quantity,priority,created,updated)
+	err = db.QueryRowContext(ctx, `INSERT INTO items(id,list_id,creator_id,surprise,name,link,price,note,image,quantity,priority,created,updated)
 VALUES(?,?,?,?,?,?,?,?,?,?,CASE WHEN ? THEN 0 ELSE (SELECT COALESCE(MAX(priority),0)+1 FROM items WHERE list_id=? AND surprise=0) END,?,?)
 RETURNING priority`, id, list, u, surprise, r.Name, r.Link, r.Price, r.Note, r.Image, r.Quantity, surprise, list, now, now).Scan(&r.Priority)
 	if err != nil {
