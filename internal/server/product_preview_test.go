@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
@@ -112,6 +113,56 @@ func TestProductPreviewBrowserBoundary(t *testing.T) {
 	}
 }
 
+func TestProductImageURLBoundary(t *testing.T) {
+	fixture := newFixture(t)
+	ownerCookie, ownerCSRF := fixture.login(t, "owner")
+	otherCookie, otherCSRF := fixture.login(t, "second")
+	list, err := fixture.store.CreateList(t.Context(), fixture.owner.Identity, "Fixture", time.Now().AddDate(0, 0, 2).Format("2006-01-02"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := newPreviewClient(previewFixtureEndpoint, previewFixtureToken())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.s.preview = client
+	input := previewInput{List: strconv.FormatInt(list.ID, 10), URL: "https://cdn.example.invalid/photo.png?discard=value#fragment"}
+	calls := 0
+	client.client.Transport = previewTransport(func(request *http.Request) (*http.Response, error) {
+		calls++
+		body, _ := io.ReadAll(request.Body)
+		if request.URL.String() != previewFixtureEndpoint+"/image" || request.Method != http.MethodPost ||
+			request.Header.Get("Authorization") != "Bearer "+previewFixtureToken() || request.Header.Get("Cookie") != "" ||
+			request.Header.Get("X-CSRF-Token") != "" || request.Header.Get("Origin") != "" || string(body) != `{"url":"https://cdn.example.invalid/photo.png"}` {
+			t.Fatal("unexpected image request metadata")
+		}
+		if calls > 1 {
+			return previewReply(http.StatusBadGateway, `{}`), nil
+		}
+		jpeg, _ := json.Marshal(productImageFixture(t, 4))
+		return previewReply(http.StatusOK, `{"name":"ignored","jpeg":`+string(jpeg)+`}`), nil
+	})
+	const op = "product_image_url"
+	fixture.http(t, nil, "", op, input, http.StatusUnauthorized)
+	fixture.http(t, ownerCookie, "incorrect", op, input, http.StatusForbidden)
+	fixture.http(t, otherCookie, otherCSRF, op, input, http.StatusNotFound)
+	if calls != 0 {
+		t.Fatal("unauthorized image request reached the service")
+	}
+	var result previewFields
+	if err := json.Unmarshal(fixture.http(t, ownerCookie, ownerCSRF, op, input, http.StatusOK), &result); err != nil ||
+		result.Name != "" || result.ImagePreview != draftImageKey(result.ImageToken) || result.ImageToken == "" {
+		t.Fatal("expected only a pending image reference")
+	}
+	for range previewBurst - 1 {
+		fixture.http(t, ownerCookie, ownerCSRF, op, input, http.StatusBadGateway)
+	}
+	fixture.http(t, ownerCookie, ownerCSRF, op, input, http.StatusTooManyRequests)
+	if calls != previewBurst {
+		t.Fatal("failed image fetches did not consume the shared allowance")
+	}
+}
+
 func TestPreviewAllowanceReservationAndRefill(t *testing.T) {
 	client := &previewClient{budgets: make(map[int64]*previewBudget)}
 	now := time.Unix(0, 0)
@@ -171,7 +222,7 @@ func TestProductPreviewResponse(t *testing.T) {
 				response.Header.Set("Location", "http://other.example.invalid/")
 				return response, nil
 			})
-			got, image, ok := client.fetch(context.Background(), "https://shop.example.invalid/item")
+			got, image, ok := client.fetch(context.Background(), "https://shop.example.invalid/item", false)
 			if got != fixture.want || len(image) != 0 || ok != fixture.ok || calls != 1 {
 				t.Fatal("unexpected result or outbound call count")
 			}

@@ -158,11 +158,15 @@ func (client *previewClient) finishPreview(user int64, budget *previewBudget, no
 	}
 }
 
-func (client *previewClient) fetch(ctx context.Context, productURL string) (previewFields, []byte, bool) {
+func (client *previewClient) fetch(ctx context.Context, resourceURL string, imageOnly bool) (previewFields, []byte, bool) {
 	body, _ := json.Marshal(struct {
 		URL string `json:"url"`
-	}{productURL})
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, client.endpoint, bytes.NewReader(body))
+	}{resourceURL})
+	endpoint := client.endpoint
+	if imageOnly {
+		endpoint += "/image"
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return previewFields{}, nil, false
 	}
@@ -223,7 +227,7 @@ func validatedProductJPEG(raw json.RawMessage) []byte {
 	return clean.Bytes()
 }
 
-func (s *Server) productPreview(w http.ResponseWriter, r *http.Request, identity data.Identity, user int64, raw []byte) {
+func (s *Server) productPreview(w http.ResponseWriter, r *http.Request, identity data.Identity, user int64, raw []byte, imageOnly bool) {
 	if s.preview == nil {
 		send(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return
@@ -240,6 +244,10 @@ func (s *Server) productPreview(w http.ResponseWriter, r *http.Request, identity
 	}
 	productURL := normalizePreviewLink(input.URL)
 	if productURL == "" {
+		if imageOnly {
+			send(w, http.StatusBadRequest, map[string]string{"error": "Enter a public JPEG or PNG image link."})
+			return
+		}
 		send(w, http.StatusBadRequest, map[string]string{"error": "Enter a public product link, or fill in the details manually."})
 		return
 	}
@@ -256,17 +264,30 @@ func (s *Server) productPreview(w http.ResponseWriter, r *http.Request, identity
 		return
 	}
 	success := false
-	defer func() { s.preview.finishPreview(user, budget, s.clock(), success) }()
-	fields, jpeg, ok := s.preview.fetch(r.Context(), productURL)
+	defer func() { s.preview.finishPreview(user, budget, s.clock(), success || imageOnly) }()
+	fields, jpeg, ok := s.preview.fetch(r.Context(), productURL, imageOnly)
+	imageLink := productURL
+	if imageOnly {
+		fields = previewFields{}
+		imageLink = ""
+		if !ok || len(jpeg) == 0 {
+			send(w, http.StatusBadGateway, map[string]string{"error": "Could not copy this image. Try another link or upload a JPEG or PNG."})
+			return
+		}
+	}
 	if !ok {
 		send(w, http.StatusBadGateway, map[string]string{"error": "Could not preview this link. You can still fill in the details manually."})
 		return
 	}
 	if len(jpeg) != 0 {
-		fields.ImageToken = s.preview.keepImage(user, id(input.List), productURL, jpeg, s.clock())
+		fields.ImageToken = s.preview.keepImage(user, id(input.List), imageLink, jpeg, s.clock())
 		if fields.ImageToken != "" {
 			fields.ImagePreview = draftImageKey(fields.ImageToken)
 		}
+	}
+	if imageOnly && fields.ImageToken == "" {
+		send(w, http.StatusServiceUnavailable, map[string]string{"error": "Image processing is busy. Try again shortly."})
+		return
 	}
 	success = fields != (previewFields{})
 	send(w, http.StatusOK, fields)

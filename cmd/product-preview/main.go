@@ -67,7 +67,7 @@ func main() {
 		log.Fatal("preview initialization failed")
 	}
 	server := &http.Server{
-		Addr: listen, Handler: previewHandler(host, token, fetcher.Fetch),
+		Addr: listen, Handler: previewHandler(host, token, fetcher.Fetch, fetcher.FetchImage),
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 3 * time.Second,
 		WriteTimeout: 15 * time.Second, MaxHeaderBytes: 4096,
 		ErrorLog: log.New(io.Discard, "", 0),
@@ -81,12 +81,18 @@ func main() {
 	}
 }
 
-func previewHandler(host string, token callerToken, fetch func(context.Context, string) (productpreview.Preview, error)) http.Handler {
+func previewHandler(host string, token callerToken, fetchPage, fetchImage func(context.Context, string) (productpreview.Preview, error)) http.Handler {
 	slots := make(chan struct{}, 2)
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		response.Header().Set("Cache-Control", "no-store")
 		response.Header().Set("X-Content-Type-Options", "nosniff")
-		if request.Host != host || request.URL.EscapedPath() != "/preview" || request.URL.RawQuery != "" {
+		fetch := fetchPage
+		if request.URL.EscapedPath() == "/preview/image" {
+			fetch = fetchImage
+		} else if request.URL.EscapedPath() != "/preview" {
+			fetch = nil
+		}
+		if request.Host != host || fetch == nil || request.URL.RawQuery != "" {
 			http.Error(response, "not found", http.StatusNotFound)
 			return
 		}

@@ -232,6 +232,23 @@ test("Link-first add is explicit, owner-only and leaves the form editable", asyn
       name: "fixture.png", mimeType: "image/png", buffer: Buffer.from("mocked by fixture"),
     });
     await expect(image).toHaveAttribute("src", /^\/product-images\/\d+\/draft-fixture-upload-preview$/);
+    const imageURL = form.getByLabel("Image URL", { exact: true });
+    const useImageURL = form.getByRole("button", { name: "Use image URL" });
+    const replacement = "https://images.example.invalid/photo.png";
+    await owner.route("**/api/product_image_url", async (route) => {
+      expect(route.request().headers()["x-csrf-token"]).toBeTruthy();
+      expect(route.request().postDataJSON()).toEqual({ list: expect.stringMatching(/^\d+$/), url: replacement });
+      await route.fulfill({ status: 502, json: { error: "Could not copy this image." } });
+    }, { times: 1 });
+    await imageURL.fill(replacement);
+    await useImageURL.click();
+    await expect(form.getByText("Could not copy this image.")).toBeVisible();
+    await expect(image).toHaveAttribute("src", /^\/product-images\/\d+\/draft-fixture-upload-preview$/);
+    await owner.route("**/api/product_image_url", (route) =>
+      route.fulfill({ json: { image_token: "fixture-copy", image_preview: "fixture-copy-preview" } }), { times: 1 });
+    await imageURL.press("Enter");
+    await expect(image).toHaveAttribute("src", /^\/product-images\/\d+\/draft-fixture-copy-preview$/);
+    await expect(imageURL).toHaveValue("");
     await link.fill("https://shop.example.invalid/other");
     await expect(image).toHaveCount(1);
     const save = form.getByRole("button", { name: "Save item", exact: true });
@@ -251,7 +268,7 @@ test("Link-first add is explicit, owner-only and leaves the form editable", asyn
       await route.continue({ postData: JSON.stringify(payload) });
     }, { times: 1 });
     await saveAndReadSubmission("My title");
-    expect(imageSubmission).toBe("fixture-upload");
+    expect(imageSubmission).toBe("fixture-copy");
 
     await addItem.click();
     await productLink.fill(example);

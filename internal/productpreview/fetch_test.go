@@ -11,6 +11,7 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -74,6 +75,41 @@ func TestPreviewFixture(t *testing.T) {
 		if strings.Contains(diagnostics.String(), private) {
 			t.Fatal("preview diagnostics included private request or response data")
 		}
+	}
+}
+
+func TestDirectImageUsesPreviewImageRules(t *testing.T) {
+	var fixture bytes.Buffer
+	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 640, 320))); err != nil {
+		t.Fatal(err)
+	}
+	fetcher := fixtureFetcher(t, func(writer http.ResponseWriter, request *http.Request) {
+		if request.Referer() != "" || request.URL.RawQuery != "" || request.Header.Get("Authorization") != "" {
+			t.Error("image request forwarded private metadata")
+		}
+		switch request.URL.Path {
+		case "/redirect":
+			http.Redirect(writer, request, "http://cdn.example/photo?discard=value", http.StatusFound)
+		case "/photo":
+			writer.Header().Set("Content-Type", "image/png")
+			_, _ = writer.Write(fixture.Bytes())
+		case "/html":
+			writer.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(writer, `<meta property="og:image" content="/photo">`)
+		default:
+			t.Error("unexpected image request")
+		}
+	})
+	preview, err := fetcher.FetchImage(t.Context(), "http://shop.example/redirect?discard=value#fragment")
+	config, jpegErr := jpeg.DecodeConfig(bytes.NewReader(preview.JPEG))
+	if err != nil || jpegErr != nil || config.Width != 512 || config.Height != 256 || preview.Name != "" || preview.Price != "" {
+		t.Fatalf("unexpected direct image: %+v, %v, %v", config, err, jpegErr)
+	}
+	if _, err := fetcher.FetchImage(t.Context(), "http://shop.example/html"); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("image request accepted an HTML response")
+	}
+	if fetcher.Coverage() != (Coverage{}) {
+		t.Fatal("image-only requests must not change product preview coverage")
 	}
 }
 

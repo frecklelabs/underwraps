@@ -43,49 +43,75 @@ const home = archive ? "/?archive=1" : "/";
 const signInReturnKey = "signInListReturn";
 const listURL = (id, archived) => `/?list=${id}${archived ? "&archive=1" : ""}`;
 
-function ProductImageUpload({ list, onImage }) {
+function ProductImagePicker({ list, onImage }) {
   const pending = useRef(null);
+  const fileInput = useRef(null);
+  const [busy, setBusy] = useState(false);
+  const [imageURL, setImageURL] = useState("");
   const [status, setStatus] = useState("");
   useEffect(() => () => pending.current?.abort(), []);
-  async function upload(event) {
+  async function replace(message, load, fallback) {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const input = fileInput.current;
+    input.setCustomValidity("Wait for the image to finish processing.");
+    setBusy(true);
+    setStatus(message);
+    try {
+      const result = await load(controller.signal);
+      if (!controller.signal.aborted) {
+        onImage(result);
+        setImageURL("");
+        setStatus("");
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) setStatus(error.message || fallback);
+    } finally {
+      input.setCustomValidity("");
+      pending.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  function upload(event) {
     const input = event.currentTarget;
     const file = input.files[0];
     input.value = "";
-    if (!file || pending.current) return;
+    if (!file) return;
     if (file.size > 1024 * 1024) {
       setStatus("Choose a JPEG or PNG up to 1 MiB.");
       return;
     }
-    const controller = new AbortController();
-    pending.current = controller;
-    input.setCustomValidity("Wait for the image upload to finish.");
-    setStatus("Uploading image…");
-    try {
+    replace("Uploading image…", async (signal) => {
       const response = await fetch(`/api/product_image_upload/${list}`, {
         method: "POST",
         headers: { "Content-Type": "application/octet-stream", "X-CSRF-Token": csrf },
         body: file,
-        signal: controller.signal,
+        signal,
       });
-      if (!response.ok) {
-        const result = await response.json().catch(() => ({}));
-        throw Error(result.error || "Could not upload the image.");
-      }
-      const result = await response.json();
-      if (!controller.signal.aborted) {
-        onImage(result);
-        setStatus("");
-      }
-    } catch (error) {
-      if (!controller.signal.aborted) setStatus(error.message);
-    } finally {
-      input.setCustomValidity("");
-      pending.current = null;
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.image_token) throw Error(result.error || "Could not upload the image.");
+      return result;
+    }, "Could not upload the image.");
+  }
+  function copyImage() {
+    const url = imageURL.trim();
+    if (!safeLink(url)) {
+      setStatus("Enter a public JPEG or PNG image link.");
+      return;
     }
+    replace("Copying image…", (signal) => api("product_image_url", { list, url }, signal), "Could not copy the image.");
   }
   return <div>
-    <label>Upload image<input type="file" accept="image/jpeg,image/png" onChange={upload} /></label>
+    <label>Upload image<input ref={fileInput} type="file" accept="image/jpeg,image/png" onChange={upload} /></label>
     <small>JPEG or PNG, up to 1 MiB.</small>
+    <label>Image URL<input type="text" inputMode="url" value={imageURL} maxLength={2048} disabled={busy}
+      onChange={(event) => setImageURL(event.target.value)} onKeyDown={(event) => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        if (imageURL.trim()) copyImage();
+      }} /></label>
+    <button type="button" disabled={busy || !imageURL.trim()} onClick={copyImage}>Use image URL</button>
     {status && <p role="status">{status}</p>}
   </div>;
 }
@@ -842,7 +868,7 @@ function App() {
                 onSubmit={(e) => {
                   e.preventDefault();
                   run(async () => {
-                    const { imageToken, imagePreview, uploadedImage, ...fields } = request;
+                    const { imageToken, imagePreview, replacementImage, ...fields } = request;
                     await mutate(
                       editing
                         ? "update_request"
@@ -873,7 +899,7 @@ function App() {
                   "Note",
                   "Image",
                   "Quantity",
-                ].map((k) => (
+                ].filter((k) => k !== "Image" || !owner || editing || !productPreview).map((k) => (
                   <label key={k}>
                     {k}
                     {k === "Note" ? (
@@ -902,7 +928,7 @@ function App() {
                             [k]: k === "Quantity"
                               ? Number(e.target.value)
                               : e.target.value,
-                            ...((k === "Image" || (k === "Link" && !request.uploadedImage)) ? { imageToken: "", imagePreview: "", uploadedImage: false } : {}),
+                            ...((k === "Image" || (k === "Link" && !request.replacementImage)) ? { imageToken: "", imagePreview: "", replacementImage: false } : {}),
                           })
                         }
                       />
@@ -913,14 +939,14 @@ function App() {
                   <div>
                     {request.imagePreview && <img className="draft-product-image"
                       src={`/product-images/${body.List.ID}/draft-${request.imagePreview}`} alt="Product image preview" />}
-                    <button type="button" onClick={() => setRequest({ ...request, imageToken: "", imagePreview: "", uploadedImage: false })}>
+                    <button type="button" onClick={() => setRequest({ ...request, imageToken: "", imagePreview: "", replacementImage: false })}>
                       Remove image
                     </button>
                   </div>
                 )}
-                {owner && !editing && productPreview && <ProductImageUpload list={body.List.ID}
+                {owner && !editing && productPreview && <ProductImagePicker list={body.List.ID}
                   onImage={(result) => setRequest((draft) => ({ ...draft, Image: "", imageToken: result.image_token,
-                    imagePreview: result.image_preview, uploadedImage: true }))} />}
+                    imagePreview: result.image_preview, replacementImage: true }))} />}
                 <button>Save item</button>
                 <button type="button" onClick={() => setShowForm(false)}>
                   Cancel

@@ -108,7 +108,7 @@ func TestPreviewHandlerRejectsUnauthorizedBeforeReadingBody(t *testing.T) {
 			previewHandler(previewAddress, test.token, func(context.Context, string) (productpreview.Preview, error) {
 				t.Fatal("unauthorized request reached the fetcher")
 				return productpreview.Preview{}, nil
-			}).ServeHTTP(response, request)
+			}, nil).ServeHTTP(response, request)
 			if response.Code != http.StatusUnauthorized || response.Body.String() != "unauthorized\n" ||
 				response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("WWW-Authenticate") != "Bearer" {
 				t.Fatal("expected the fixed no-store unauthorized response")
@@ -128,6 +128,8 @@ func TestPreviewHandler(t *testing.T) {
 		calls                                               int
 	}{
 		{name: "preview", calls: 1, status: 200},
+		{name: "image", path: "/preview/image", calls: 1, status: 200},
+		{name: "image requires bearer", path: "/preview/image", unauthenticated: true, status: 401},
 		{name: "service host", host: "preview.example", serviceHost: "preview.example", calls: 1, status: 200},
 		{name: "service host requires bearer", host: "preview.example", serviceHost: "preview.example", unauthenticated: true, status: 401},
 		{name: "service rejects loopback host", serviceHost: "preview.example", status: 404},
@@ -173,19 +175,29 @@ func TestPreviewHandler(t *testing.T) {
 			}
 			calls := 0
 			response := httptest.NewRecorder()
-			previewHandler(test.serviceHost, token, func(_ context.Context, raw string) (productpreview.Preview, error) {
+			fetch := func(raw string) {
 				calls++
 				if raw != product {
 					t.Fatal("unexpected URL passed to fetcher")
 				}
+			}
+			previewHandler(test.serviceHost, token, func(_ context.Context, raw string) (productpreview.Preview, error) {
+				fetch(raw)
 				return productpreview.Preview{Name: "Fixture", JPEG: []byte{1, 2, 3}}, test.failure
+			}, func(_ context.Context, raw string) (productpreview.Preview, error) {
+				fetch(raw)
+				return productpreview.Preview{JPEG: []byte{1, 2, 3}}, test.failure
 			}).ServeHTTP(response, request)
 			if response.Code != test.status || calls != test.calls || response.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("status %d, fetch calls %d, cache control %q", response.Code, calls, response.Header().Get("Cache-Control"))
 			}
 			if test.status == http.StatusOK {
 				var payload map[string]string
-				if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || len(payload) != 2 || payload["name"] != "Fixture" || payload["jpeg"] != "AQID" {
+				wantName, wantCount := "Fixture", 2
+				if test.path == "/preview/image" {
+					wantName, wantCount = "", 1
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || len(payload) != wantCount || payload["name"] != wantName || payload["jpeg"] != "AQID" {
 					t.Fatalf("unexpected preview: %s", response.Body)
 				}
 			} else if strings.Contains(response.Body.String(), "private") || strings.Contains(response.Body.String(), product) {
@@ -209,7 +221,7 @@ func TestPreviewHandlerRejectsWhenBothSlotsOccupied(t *testing.T) {
 		case <-release:
 			return productpreview.Preview{Name: "Fixture"}, nil
 		}
-	})
+	}, nil)
 	send := func(authenticated bool) <-chan *httptest.ResponseRecorder {
 		done := make(chan *httptest.ResponseRecorder, 1)
 		go func() {

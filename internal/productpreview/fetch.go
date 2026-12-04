@@ -88,6 +88,14 @@ func (fetcher *Fetcher) transport() *http.Transport {
 }
 
 func (fetcher *Fetcher) Fetch(ctx context.Context, raw string) (Preview, error) {
+	return fetcher.fetch(ctx, raw, false)
+}
+
+func (fetcher *Fetcher) FetchImage(ctx context.Context, raw string) (Preview, error) {
+	return fetcher.fetch(ctx, raw, true)
+}
+
+func (fetcher *Fetcher) fetch(ctx context.Context, raw string, imageOnly bool) (Preview, error) {
 	if len(raw) > maxURL {
 		return Preview{}, ErrDestination
 	}
@@ -101,7 +109,6 @@ func (fetcher *Fetcher) Fetch(ctx context.Context, raw string) (Preview, error) 
 	default:
 		return Preview{}, ErrBusy
 	}
-	fetcher.attempts.Add(1)
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	client := &http.Client{Transport: fetcher.transport(), CheckRedirect: func(request *http.Request, prior []*http.Request) error {
@@ -113,6 +120,12 @@ func (fetcher *Fetcher) Fetch(ctx context.Context, raw string) (Preview, error) 
 	}}
 	var pageStats, imageStats resourceStats
 	var preview Preview
+	if imageOnly {
+		preview.JPEG, err = readImage(ctx, client, target, &imageStats)
+		log.Printf("product_image host=%q status=%d bytes=%d outcome=%s", target.Hostname(), imageStats.status, imageStats.bytes, imageStats.outcome)
+		return preview, err
+	}
+	fetcher.attempts.Add(1)
 	defer func() {
 		log.Printf("product_preview host=%q status=%d bytes=%d outcome=%s name=%t price=%t image=%t image_status=%d image_bytes=%d image_outcome=%s",
 			target.Hostname(), pageStats.status, pageStats.bytes, pageStats.outcome, preview.Name != "", preview.Price != "", len(preview.JPEG) != 0,
@@ -127,12 +140,7 @@ func (fetcher *Fetcher) Fetch(ctx context.Context, raw string) (Preview, error) 
 	if imageRef != "" && ctx.Err() == nil {
 		imageStats.outcome = "invalid_destination"
 		if asset, err := page.Parse(imageRef); err == nil && fetcher.normalize(asset) == nil {
-			if imageBody, _, err := readResource(ctx, client, asset, maxImage, &imageStats, "image/jpeg", "image/png"); err == nil {
-				preview.JPEG = imagecopy.JPEG(ctx, imageBody)
-				if len(preview.JPEG) == 0 {
-					imageStats.outcome = "image_rejected"
-				}
-			}
+			preview.JPEG, _ = readImage(ctx, client, asset, &imageStats)
 		}
 	}
 	if preview.Name != "" {
@@ -148,6 +156,19 @@ func (fetcher *Fetcher) Fetch(ctx context.Context, raw string) (Preview, error) 
 		pageStats.outcome = "no_details"
 	}
 	return preview, nil
+}
+
+func readImage(ctx context.Context, client *http.Client, asset *url.URL, stats *resourceStats) ([]byte, error) {
+	body, _, err := readResource(ctx, client, asset, maxImage, stats, "image/jpeg", "image/png")
+	if err != nil {
+		return nil, err
+	}
+	clean := imagecopy.JPEG(ctx, body)
+	if len(clean) == 0 {
+		stats.outcome = "image_rejected"
+		return nil, ErrUnavailable
+	}
+	return clean, nil
 }
 
 type resourceStats struct {
