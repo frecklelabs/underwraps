@@ -223,6 +223,17 @@ test("Link-first add is explicit, owner-only and leaves the form editable", asyn
     await expect(image).toHaveAttribute("src", /^\/product-images\/\d+\/draft-fixture-preview$/);
     await expect(form.getByRole("checkbox")).toHaveCount(0);
     await expect(selected(owner).getByRole("article")).toHaveCount(0);
+    await owner.route("**/api/product_image_upload/*", async (route) => {
+      expect(route.request().headers()["content-type"]).toBe("application/octet-stream");
+      expect(route.request().headers()["x-csrf-token"]).toBeTruthy();
+      await route.fulfill({ json: { image_token: "fixture-upload", image_preview: "fixture-upload-preview" } });
+    }, { times: 1 });
+    await form.getByLabel("Upload image", { exact: true }).setInputFiles({
+      name: "fixture.png", mimeType: "image/png", buffer: Buffer.from("mocked by fixture"),
+    });
+    await expect(image).toHaveAttribute("src", /^\/product-images\/\d+\/draft-fixture-upload-preview$/);
+    await link.fill("https://shop.example.invalid/other");
+    await expect(image).toHaveCount(1);
     const save = form.getByRole("button", { name: "Save item", exact: true });
     async function saveAndReadSubmission(itemName) {
       const [submission] = await Promise.all([
@@ -240,7 +251,7 @@ test("Link-first add is explicit, owner-only and leaves the form editable", asyn
       await route.continue({ postData: JSON.stringify(payload) });
     }, { times: 1 });
     await saveAndReadSubmission("My title");
-    expect(imageSubmission).toBe("fixture-token");
+    expect(imageSubmission).toBe("fixture-upload");
 
     await addItem.click();
     await productLink.fill(example);
@@ -271,6 +282,7 @@ test("Link-first add is explicit, owner-only and leaves the form editable", asyn
     await open(manager, listName);
     await manager.getByRole("button", { name: "Add a surprise", exact: true }).click();
     await expect(manager.getByRole("dialog", { name: "Add item from a link" })).toHaveCount(0);
+    await expect(manager.getByLabel("Upload image", { exact: true })).toHaveCount(0);
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
   }

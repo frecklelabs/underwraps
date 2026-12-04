@@ -23,7 +23,7 @@ func (s *Store) AddRequestWithImage(ctx context.Context, v Identity, list int64,
 	if err != nil {
 		return OwnerItem{}, err
 	}
-	if r.Link == "" || r.Image != "" || len(jpeg) == 0 || len(jpeg) > 128<<10 {
+	if r.Image != "" || len(jpeg) == 0 || len(jpeg) > 128<<10 {
 		return OwnerItem{}, ErrInvalid
 	}
 	tx, err := s.db.BeginTx(ctx, nil)

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/frecklelabs/underwraps/internal/imagecopy"
 )
 
 const (
@@ -126,7 +128,7 @@ func (fetcher *Fetcher) Fetch(ctx context.Context, raw string) (Preview, error) 
 		imageStats.outcome = "invalid_destination"
 		if asset, err := page.Parse(imageRef); err == nil && fetcher.normalize(asset) == nil {
 			if imageBody, _, err := readResource(ctx, client, asset, maxImage, &imageStats, "image/jpeg", "image/png"); err == nil {
-				preview.JPEG = reencode(ctx, imageBody)
+				preview.JPEG = imagecopy.JPEG(ctx, imageBody)
 				if len(preview.JPEG) == 0 {
 					imageStats.outcome = "image_rejected"
 				}

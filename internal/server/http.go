@@ -59,7 +59,9 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "origin denied", 403)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 65536)
+		if r.Method != "POST" || !strings.HasPrefix(r.URL.Path, "/api/product_image_upload/") {
+			r.Body = http.MaxBytesReader(w, r.Body, 65536)
+		}
 		mux.ServeHTTP(w, r)
 	})
 }
@@ -73,11 +75,13 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(405)
 		return
 	}
-	if r.Header.Get("Origin") != s.cfg.Origin || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+	op := strings.TrimPrefix(r.URL.Path, "/api/")
+	list, upload := strings.CutPrefix(op, "product_image_upload/")
+	contentType := r.Header.Get("Content-Type")
+	if r.Header.Get("Origin") != s.cfg.Origin || (upload && contentType != "application/octet-stream") || (!upload && !strings.HasPrefix(contentType, "application/json")) {
 		send(w, 403, map[string]string{"error": "CSRF rejected"})
 		return
 	}
-	op := strings.TrimPrefix(r.URL.Path, "/api/")
 	// The bootstrap is read-only. Its CSRF token is protected by the same-origin policy.
 	if op != "me" && !same(sess.CSRF, r.Header.Get("X-CSRF-Token")) {
 		send(w, 403, map[string]string{"error": "CSRF rejected"})
@@ -86,6 +90,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	account, err := s.store.SignIn(r.Context(), sess.Principal.Identity, sess.Principal.Name, sess.Principal.Groups)
 	if err != nil {
 		send(w, 403, map[string]string{"error": "access denied"})
+		return
+	}
+	if upload {
+		s.uploadProductImage(w, r, sess.Principal.Identity, account.User.ID, id(list))
 		return
 	}
 	if op == "me" {
