@@ -1,6 +1,7 @@
 package productpreview
 
 import (
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -138,6 +139,9 @@ func readResource(ctx context.Context, client *http.Client, target *url.URL, lim
 	}
 	request.Header.Set("Accept", strings.Join(mediaTypes, ", "))
 	request.Header.Set("User-Agent", "UnderWraps-ProductPreview/1")
+	if len(mediaTypes) == 1 && mediaTypes[0] == "text/html" {
+		request.Header.Set("Accept-Encoding", "gzip")
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		if errors.Is(err, ErrDestination) {
@@ -151,12 +155,28 @@ func readResource(ctx context.Context, client *http.Client, target *url.URL, lim
 	for _, mediaType := range mediaTypes {
 		matched = matched || contentType == mediaType
 	}
-	encoding := response.Header.Get("Content-Encoding")
-	if response.StatusCode != http.StatusOK || !matched || response.ContentLength > limit || (encoding != "" && encoding != "identity") {
+	if response.StatusCode != http.StatusOK || !matched || response.ContentLength > limit {
 		return nil, nil, ErrUnavailable
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if err != nil || int64(len(body)) > limit {
+	wire := &io.LimitedReader{R: response.Body, N: limit + 1}
+	var reader io.Reader = wire
+	switch strings.ToLower(strings.Join(response.Header.Values("Content-Encoding"), ",")) {
+	case "", "identity":
+	case "gzip":
+		if contentType != "text/html" {
+			return nil, nil, ErrUnavailable
+		}
+		decoded, err := gzip.NewReader(wire)
+		if err != nil {
+			return nil, nil, ErrUnavailable
+		}
+		defer decoded.Close()
+		reader = decoded
+	default:
+		return nil, nil, ErrUnavailable
+	}
+	body, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil || wire.N == 0 || int64(len(body)) > limit {
 		return nil, nil, ErrUnavailable
 	}
 	if strings.HasPrefix(contentType, "image/") && http.DetectContentType(body) != contentType {

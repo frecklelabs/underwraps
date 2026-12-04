@@ -2,6 +2,7 @@ package productpreview
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -239,6 +240,51 @@ func TestDestinationPolicy(t *testing.T) {
 	}
 	if _, err := fetcher.Fetch(t.Context(), "http://shop.example/"); !errors.Is(err, ErrDestination) {
 		t.Fatalf("did not reject DNS answers: %v", err)
+	}
+}
+
+func TestGzipHTML(t *testing.T) {
+	var fixture bytes.Buffer
+	compressor := gzip.NewWriter(&fixture)
+	for _, test := range []struct {
+		encoding, html     string
+		truncate, trailing bool
+		want               error
+	}{
+		{encoding: "gzip", html: `<meta property="og:title" content="Lamp">`},
+		{encoding: "gzip", html: strings.Repeat("x", maxHTML+1), want: ErrUnavailable},
+		{encoding: "gzip", truncate: true, want: ErrUnavailable},
+		{encoding: "gzip", trailing: true, want: ErrUnavailable},
+		{encoding: "gzip, identity", want: ErrUnavailable},
+	} {
+		fixture.Reset()
+		compressor.Reset(&fixture)
+		if _, err := compressor.Write([]byte(test.html)); err != nil {
+			t.Fatal(err)
+		}
+		if err := compressor.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if test.truncate {
+			fixture.Truncate(fixture.Len() - 1)
+		}
+		if test.trailing {
+			member := bytes.Clone(fixture.Bytes())
+			fixture.Write(bytes.Repeat(member, maxHTML/len(member)))
+		}
+		fetcher := fixtureFetcher(t, func(writer http.ResponseWriter, request *http.Request) {
+			if got := request.Header.Get("Accept-Encoding"); got != "gzip" {
+				t.Errorf("Accept-Encoding = %q", got)
+			}
+			writer.Header().Set("Content-Type", "text/html")
+			writer.Header().Set("Content-Encoding", test.encoding)
+			writer.(http.Flusher).Flush()
+			writer.Write(fixture.Bytes())
+		})
+		preview, err := fetcher.Fetch(t.Context(), "http://shop.example/")
+		if !errors.Is(err, test.want) || (test.want == nil && preview.Name != "Lamp") {
+			t.Fatalf("encoding %q (truncate %t, trailing %t): preview = %+v, error = %v", test.encoding, test.truncate, test.trailing, preview, err)
+		}
 	}
 }
 
