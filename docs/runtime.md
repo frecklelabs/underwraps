@@ -79,8 +79,9 @@ and noreferrer. The UI uses React text escaping, never HTML from item fields.
 fills blank name and price fields on the new-item form, with no
 automatic save. The browser-only JSON POST requires a valid session, CSRF and
 ownership of an active list. Viewers, managers and administrators have no
-bypass. Each account can attempt one preview per minute, with at most two
-simultaneous calls per app process. The app sends only the product URL (without
+bypass. Each account can use up to ten previews in a burst, regaining one
+per minute. Failed and empty results do not spend allowance. At most two
+calls can run simultaneously per app process. The app sends only the product URL (without
 query or fragment) and the dedicated bearer to the fixed service; no proxy,
 redirect, browser cookies, list identifiers or user details are sent. The app
 validates dimensions (at most 512 by 512), decodes and re-encodes returned JPEGs
