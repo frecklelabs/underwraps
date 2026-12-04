@@ -43,6 +43,53 @@ const home = archive ? "/?archive=1" : "/";
 const signInReturnKey = "signInListReturn";
 const listURL = (id, archived) => `/?list=${id}${archived ? "&archive=1" : ""}`;
 
+function ProductImageUpload({ list, onImage }) {
+  const pending = useRef(null);
+  const [status, setStatus] = useState("");
+  useEffect(() => () => pending.current?.abort(), []);
+  async function upload(event) {
+    const input = event.currentTarget;
+    const file = input.files[0];
+    input.value = "";
+    if (!file || pending.current) return;
+    if (file.size > 1024 * 1024) {
+      setStatus("Choose a JPEG or PNG up to 1 MiB.");
+      return;
+    }
+    const controller = new AbortController();
+    pending.current = controller;
+    input.setCustomValidity("Wait for the image upload to finish.");
+    setStatus("Uploading image…");
+    try {
+      const response = await fetch(`/api/product_image_upload/${list}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", "X-CSRF-Token": csrf },
+        body: file,
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw Error(result.error || "Could not upload the image.");
+      }
+      const result = await response.json();
+      if (!controller.signal.aborted) {
+        onImage(result);
+        setStatus("");
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) setStatus(error.message);
+    } finally {
+      input.setCustomValidity("");
+      pending.current = null;
+    }
+  }
+  return <div>
+    <label>Upload image<input type="file" accept="image/jpeg,image/png" onChange={upload} /></label>
+    <small>JPEG or PNG, up to 1 MiB.</small>
+    {status && <p role="status">{status}</p>}
+  </div>;
+}
+
 function personLabel(person, people, me) {
   if (person.ID === me.User.ID) return `${person.Name} (you)`;
   const sameName = people.filter((other) => other.Name === person.Name);
@@ -795,7 +842,7 @@ function App() {
                 onSubmit={(e) => {
                   e.preventDefault();
                   run(async () => {
-                    const { imageToken, imagePreview, ...fields } = request;
+                    const { imageToken, imagePreview, uploadedImage, ...fields } = request;
                     await mutate(
                       editing
                         ? "update_request"
@@ -855,7 +902,7 @@ function App() {
                             [k]: k === "Quantity"
                               ? Number(e.target.value)
                               : e.target.value,
-                            ...((k === "Link" || k === "Image") ? { imageToken: "", imagePreview: "" } : {}),
+                            ...((k === "Image" || (k === "Link" && !request.uploadedImage)) ? { imageToken: "", imagePreview: "", uploadedImage: false } : {}),
                           })
                         }
                       />
@@ -866,11 +913,14 @@ function App() {
                   <div>
                     {request.imagePreview && <img className="draft-product-image"
                       src={`/product-images/${body.List.ID}/draft-${request.imagePreview}`} alt="Product image preview" />}
-                    <button type="button" onClick={() => setRequest({ ...request, imageToken: "", imagePreview: "" })}>
+                    <button type="button" onClick={() => setRequest({ ...request, imageToken: "", imagePreview: "", uploadedImage: false })}>
                       Remove image
                     </button>
                   </div>
                 )}
+                {owner && !editing && productPreview && <ProductImageUpload list={body.List.ID}
+                  onImage={(result) => setRequest((draft) => ({ ...draft, Image: "", imageToken: result.image_token,
+                    imagePreview: result.image_preview, uploadedImage: true }))} />}
                 <button>Save item</button>
                 <button type="button" onClick={() => setShowForm(false)}>
                   Cancel

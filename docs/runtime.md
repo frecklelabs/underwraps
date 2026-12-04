@@ -100,6 +100,15 @@ only non-deleted requested items with an unchanged product link and no manual
 image override. Images never enter MCP responses or surprise records. Keep
 deployment activation separate from this code.
 
+In the owner’s new-item form, an upload can replace the product preview or
+supply an image on a manual add. The app accepts up to 1 MiB of JPEG or PNG
+bytes, verifies the actual image type and dimensions (at most 4096 per axis
+and 4 million pixels), and serves only a newly encoded JPEG (at most 512 per
+axis and 128 KiB). It stores no original bytes, filename or metadata. Uploads
+share the preview's two processing slots and per-owner budget; even rejected
+admitted uploads count. The pending copy is owner/list scoped and is attached
+only on Save. Uploads use no network fetch; replacing by URL is separate.
+
 The separately packaged `cmd/product-preview` fetcher binds to loopback by
 default and accepts `POST /preview` with a JSON `url` field. The fetcher uses
 a single eight-second budget and two slots, returns plain-text fields and

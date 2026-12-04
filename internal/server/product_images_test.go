@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/jpeg"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -40,6 +41,64 @@ func TestProductJPEGValidation(t *testing.T) {
 			t.Fatal("invalid image accepted")
 		}
 	}
+}
+
+func TestProductImageUpload(t *testing.T) {
+	fixture := newFixture(t)
+	owner, csrf := fixture.login(t, "owner")
+	viewer, viewerCSRF := fixture.login(t, "second")
+	ctx := context.Background()
+	list, err := fixture.store.CreateList(ctx, fixture.owner.Identity, "Upload fixture", time.Now().AddDate(0, 0, 2).Format("2006-01-02"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.store.PrepareProductImages(ctx); err != nil {
+		t.Fatal(err)
+	}
+	listID := strconv.FormatInt(list.ID, 10)
+	client, err := newPreviewClient(previewFixtureEndpoint, previewFixtureToken())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.client.Transport = previewTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("upload must not use the fetcher")
+		return nil, nil
+	})
+	fixture.s.preview = client
+	upload := func(cookie *http.Cookie, token string, body []byte, want int) []byte {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/api/product_image_upload/"+listID, bytes.NewReader(body))
+		request.Header.Set("Origin", fixture.s.cfg.Origin)
+		request.Header.Set("Content-Type", "application/octet-stream")
+		request.Header.Set("X-CSRF-Token", token)
+		request.AddCookie(cookie)
+		response := httptest.NewRecorder()
+		fixture.handler.ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatalf("upload returned %d, want %d: %s", response.Code, want, response.Body)
+		}
+		return response.Body.Bytes()
+	}
+	var input bytes.Buffer
+	if err := png.Encode(&input, image.NewNRGBA(image.Rect(0, 0, 768, 384))); err != nil {
+		t.Fatal(err)
+	}
+	upload(viewer, viewerCSRF, input.Bytes(), 404)
+	upload(owner, "wrong", input.Bytes(), 403)
+	upload(owner, csrf, make([]byte, productUploadLimit+1), 413)
+	upload(owner, csrf, []byte("<svg>"), 400)
+	var result previewFields
+	if err := json.Unmarshal(upload(owner, csrf, input.Bytes(), 200), &result); err != nil || result.ImageToken == "" || result.ImagePreview == "" || result.ImageToken == result.ImagePreview {
+		t.Fatalf("missing or unsafe draft keys: %v", err)
+	}
+	clean := client.draftImage(result.ImagePreview, list.ID, fixture.s.clock())
+	config, err := jpeg.DecodeConfig(bytes.NewReader(clean))
+	if err != nil || config.Width != 512 || config.Height != 256 {
+		t.Fatalf("invalid resized JPEG: %v, %v", config, err)
+	}
+	add := map[string]any{"list": listID, "request": data.Request{Name: "Uploaded", Quantity: 1}, "image_token": result.ImageToken}
+	fixture.http(t, owner, csrf, "add_request", add, 200)
+	fixture.http(t, owner, csrf, "add_request", add, 409)
 }
 
 func TestProductImageBrowserLifecycle(t *testing.T) {

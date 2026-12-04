@@ -69,7 +69,7 @@ func (client *previewClient) takeImage(token string, user, list int64, link stri
 	client.mu.Lock()
 	defer client.mu.Unlock()
 	image, ok := client.images[token]
-	if !ok || image.user != user || image.list != list || image.link != link || !now.Before(image.expires) {
+	if !ok || image.user != user || image.list != list || (image.link != "" && image.link != link) || !now.Before(image.expires) {
 		return nil
 	}
 	delete(client.images, token)

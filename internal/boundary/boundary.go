@@ -88,13 +88,19 @@ func inspect(path string, src []byte) error {
 			return fmt.Errorf("%s: checker import outside checker command", path)
 		}
 		permitted := (p == "embed" && path == "internal/web/assets.go") || allowed[p] || (p == "github.com/frecklelabs/underwraps/internal/boundary" && path == "cmd/check-boundary/main.go") || (tooling && (strings.HasPrefix(p, "go/") || p == "bytes"))
+		if path == "internal/imagecopy/jpeg.go" && (p == "image" || p == "image/jpeg" || p == "image/png") {
+			permitted = true
+		}
+		if p == "github.com/frecklelabs/underwraps/internal/imagecopy" && (path == "internal/productpreview/fetch.go" || path == "internal/server/product_image_upload.go") {
+			permitted = true
+		}
 		if path == "internal/server/product_preview.go" {
 			switch p {
 			case "image/jpeg", "mime", "net", "regexp", "unicode":
 				permitted = true
 			}
 		}
-		if path == "internal/server/product_images_test.go" && (p == "image" || p == "image/jpeg") {
+		if path == "internal/server/product_images_test.go" && (p == "image" || p == "image/jpeg" || p == "image/png") {
 			permitted = true
 		}
 		if filepath.Dir(path) == "cmd/product-preview" && strings.HasPrefix(p, "github.com/frecklelabs/underwraps/") {
