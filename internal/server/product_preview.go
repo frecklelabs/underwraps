@@ -23,7 +23,9 @@ import (
 
 const (
 	previewReplyLimit = 192 << 10
-	previewCooldown   = time.Minute
+	previewRefill     = time.Minute
+	previewBurst      = 10
+	previewCapacity   = previewBurst * previewRefill
 	previewUserLimit  = 4096
 )
 
@@ -39,8 +41,21 @@ type previewClient struct {
 	client   *http.Client
 	slots    chan struct{}
 	mu       sync.Mutex
-	next     map[int64]time.Time
+	budgets  map[int64]*previewBudget
 	images   map[string]pendingProductImage
+}
+
+type previewBudget struct {
+	credit  time.Duration
+	updated time.Time
+	pending int
+}
+
+func (budget *previewBudget) refill(now time.Time) {
+	if now.After(budget.updated) {
+		budget.credit += min(now.Sub(budget.updated), previewCapacity-budget.credit)
+		budget.updated = now
+	}
 }
 
 type previewInput struct {
@@ -80,9 +95,9 @@ func newPreviewClient(rawEndpoint, token string) (*previewClient, error) {
 				IdleConnTimeout:        30 * time.Second,
 			},
 		},
-		slots:  make(chan struct{}, 2),
-		next:   make(map[int64]time.Time),
-		images: make(map[string]pendingProductImage),
+		slots:   make(chan struct{}, 2),
+		budgets: make(map[int64]*previewBudget),
+		images:  make(map[string]pendingProductImage),
 	}, nil
 }
 
@@ -102,24 +117,44 @@ func normalizePreviewLink(raw string) string {
 	return target.String()
 }
 
-func (client *previewClient) admit(user int64, now time.Time) bool {
+func (client *previewClient) admit(user int64, now time.Time) *previewBudget {
 	client.mu.Lock()
 	defer client.mu.Unlock()
-	if now.Before(client.next[user]) {
-		return false
-	}
-	if len(client.next) >= previewUserLimit {
-		for key, expiry := range client.next {
-			if !now.Before(expiry) {
-				delete(client.next, key)
+	budget := client.budgets[user]
+	if budget == nil {
+		if len(client.budgets) >= previewUserLimit {
+			for key, entry := range client.budgets {
+				entry.refill(now)
+				if entry.pending == 0 && entry.credit == previewCapacity {
+					delete(client.budgets, key)
+				}
+			}
+			if len(client.budgets) >= previewUserLimit {
+				return nil
 			}
 		}
-		if len(client.next) >= previewUserLimit {
-			return false
-		}
+		budget = &previewBudget{credit: previewCapacity, updated: now}
+		client.budgets[user] = budget
 	}
-	client.next[user] = now.Add(previewCooldown)
-	return true
+	budget.refill(now)
+	if budget.credit < time.Duration(budget.pending+1)*previewRefill {
+		return nil
+	}
+	budget.pending++
+	return budget
+}
+
+func (client *previewClient) finishPreview(user int64, budget *previewBudget, now time.Time, success bool) {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	budget.refill(now)
+	budget.pending--
+	if success {
+		budget.credit -= previewRefill
+	}
+	if budget.pending == 0 && budget.credit == previewCapacity {
+		delete(client.budgets, user)
+	}
 }
 
 func (client *previewClient) fetch(ctx context.Context, productURL string) (previewFields, []byte, bool) {
@@ -214,10 +249,13 @@ func (s *Server) productPreview(w http.ResponseWriter, r *http.Request, identity
 		send(w, http.StatusServiceUnavailable, map[string]string{"error": "Link preview is busy. You can still fill in the details manually."})
 		return
 	}
-	if !s.preview.admit(user, s.clock()) {
-		send(w, http.StatusTooManyRequests, map[string]string{"error": "Wait a minute before trying another link. You can still fill in the details manually."})
+	budget := s.preview.admit(user, s.clock())
+	if budget == nil {
+		send(w, http.StatusTooManyRequests, map[string]string{"error": "Too many link previews. Try again shortly, or fill in the details manually."})
 		return
 	}
+	success := false
+	defer func() { s.preview.finishPreview(user, budget, s.clock(), success) }()
 	fields, jpeg, ok := s.preview.fetch(r.Context(), productURL)
 	if !ok {
 		send(w, http.StatusBadGateway, map[string]string{"error": "Could not preview this link. You can still fill in the details manually."})
@@ -226,5 +264,6 @@ func (s *Server) productPreview(w http.ResponseWriter, r *http.Request, identity
 	if len(jpeg) != 0 {
 		fields.ImageToken = s.preview.keepImage(user, id(input.List), productURL, jpeg, s.clock())
 	}
+	success = fields != (previewFields{})
 	send(w, http.StatusOK, fields)
 }

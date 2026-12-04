@@ -76,6 +76,12 @@ func TestProductPreviewBrowserBoundary(t *testing.T) {
 			request.Header.Get("X-CSRF-Token") != "" || request.Header.Get("Origin") != "" || string(body) != `{"url":"https://shop.example.invalid/item"}` {
 			t.Fatal("unexpected preview request metadata")
 		}
+		if calls == 1 {
+			return previewReply(http.StatusBadGateway, `{}`), nil
+		}
+		if calls == 2 {
+			return previewReply(http.StatusOK, `{}`), nil
+		}
 		return previewReply(http.StatusOK, `{"name":"Floor lamp","price":"19.99","currency":"USD","jpeg":"fixture-image"}`), nil
 	})
 	fixture.http(t, nil, "", "product_preview", input, http.StatusUnauthorized)
@@ -86,9 +92,13 @@ func TestProductPreviewBrowserBoundary(t *testing.T) {
 	if calls != 0 {
 		t.Fatal("unauthorized or invalid request reached the preview service")
 	}
-	result := fixture.http(t, ownerCookie, ownerCSRF, "product_preview", input, http.StatusOK)
-	if string(result) != `{"name":"Floor lamp","price":"USD 19.99"}` {
-		t.Fatal("browser got unexpected fields")
+	fixture.http(t, ownerCookie, ownerCSRF, "product_preview", input, http.StatusBadGateway)
+	fixture.http(t, ownerCookie, ownerCSRF, "product_preview", input, http.StatusOK)
+	for range previewBurst {
+		result := fixture.http(t, ownerCookie, ownerCSRF, "product_preview", input, http.StatusOK)
+		if string(result) != `{"name":"Floor lamp","price":"USD 19.99"}` {
+			t.Fatal("browser got unexpected fields")
+		}
 	}
 	fixture.http(t, ownerCookie, ownerCSRF, "product_preview", input, http.StatusTooManyRequests)
 	view, err := fixture.store.ListDetail(ctx, fixture.owner.Identity, list.ID, data.Page{Limit: 10})
@@ -97,8 +107,33 @@ func TestProductPreviewBrowserBoundary(t *testing.T) {
 	}
 	fixture.advance.Store(true)
 	fixture.http(t, ownerCookie, ownerCSRF, "product_preview", input, http.StatusConflict)
-	if calls != 1 {
+	if calls != previewBurst+2 {
 		t.Fatal("rejected attempt contacted the preview service")
+	}
+}
+
+func TestPreviewAllowanceReservationAndRefill(t *testing.T) {
+	client := &previewClient{budgets: make(map[int64]*previewBudget)}
+	now := time.Unix(0, 0)
+	for range previewBurst - 1 {
+		budget := client.admit(1, now)
+		if budget == nil {
+			t.Fatal("burst exhausted too soon")
+		}
+		client.finishPreview(1, budget, now, true)
+	}
+	budget := client.admit(1, now)
+	if budget == nil || client.admit(1, now) != nil || client.admit(2, now) == nil {
+		t.Fatal("in-flight reservation was not per account")
+	}
+	client.finishPreview(1, budget, now, false)
+	budget = client.admit(1, now)
+	if budget == nil {
+		t.Fatal("failed preview did not release reservation")
+	}
+	client.finishPreview(1, budget, now, true)
+	if client.admit(1, now.Add(previewRefill-time.Nanosecond)) != nil || client.admit(1, now.Add(previewRefill)) == nil {
+		t.Fatal("allowance did not refill after one interval")
 	}
 }
 
