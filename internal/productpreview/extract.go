@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -69,13 +70,7 @@ func extract(body []byte) (Preview, string) {
 			asset = object["url"]
 		}
 		imageRef = imageLink(stringValue(asset))
-		offerValue := product["offers"]
-		if offers, ok := offerValue.([]any); ok && len(offers) == 1 {
-			offerValue = offers[0]
-		}
-		if offer, ok := offerValue.(map[string]any); ok && (offer["@type"] == nil || typed(offer, "Offer")) {
-			preview.Price, preview.Currency = pricePair(stringValue(offer["price"]), stringValue(offer["priceCurrency"]))
-		}
+		preview.Price, preview.Currency = offerPrice(product["offers"])
 	}
 	if preview.Name == "" {
 		preview.Name = nameText(meta["og:title"])
@@ -87,6 +82,41 @@ func extract(body []byte) (Preview, string) {
 		preview.Price, preview.Currency = pricePair(meta["product:price:amount"], meta["product:price:currency"])
 	}
 	return preview, imageRef
+}
+
+func offerPrice(value any) (price, currency string) {
+	offers, ok := value.([]any)
+	if !ok {
+		offers = []any{value}
+	}
+	var lowest int64
+	for _, candidate := range offers {
+		offer, ok := candidate.(map[string]any)
+		if !ok {
+			continue
+		}
+		field := "price"
+		switch {
+		case typed(offer, "AggregateOffer"):
+			field = "lowPrice"
+		case offer["@type"] == nil || typed(offer, "Offer"):
+		default:
+			continue
+		}
+		amount, code := pricePair(stringValue(offer[field]), stringValue(offer["priceCurrency"]))
+		if amount == "" {
+			continue
+		}
+		if currency != "" && currency != code {
+			return "", ""
+		}
+		whole, fraction, _ := strings.Cut(amount, ".")
+		scaled, _ := strconv.ParseInt(whole+(fraction + "0000")[:4], 10, 64)
+		if price == "" || scaled < lowest {
+			price, currency, lowest = amount, code, scaled
+		}
+	}
+	return price, currency
 }
 
 func nodes(value any) []map[string]any {
