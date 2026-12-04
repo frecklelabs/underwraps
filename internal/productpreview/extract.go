@@ -25,6 +25,7 @@ var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
 func extract(body []byte, page *url.URL) (Preview, string) {
 	tokens := html.NewTokenizer(bytes.NewReader(body))
 	meta := make(map[string]string)
+	conflicting := make(map[string]bool)
 	var products, groups []map[string]any
 	for kind := tokens.Next(); kind != html.ErrorToken; kind = tokens.Next() {
 		if kind != html.StartTagToken && kind != html.SelfClosingTagToken {
@@ -33,12 +34,21 @@ func extract(body []byte, page *url.URL) (Preview, string) {
 		token := tokens.Token()
 		switch token.Data {
 		case "meta":
-			key := strings.ToLower(attr(token, "property"))
+			key := strings.ToLower(strings.TrimSpace(attr(token, "property")))
+			if key == "" {
+				key = strings.ToLower(strings.TrimSpace(attr(token, "name")))
+			}
 			switch key {
-			case "og:title", "og:image", "product:price:amount", "product:price:currency":
-				value := attr(token, "content")
+			case "og:title", "og:image", "twitter:title", "twitter:image",
+				"product:price:amount", "product:price:currency", "og:price:amount", "og:price:currency":
+				value := strings.TrimSpace(attr(token, "content"))
+				if value == "" || conflicting[key] {
+					continue
+				}
 				if previous, seen := meta[key]; seen && previous != value {
-					value = ""
+					delete(meta, key)
+					conflicting[key] = true
+					continue
 				}
 				meta[key] = value
 			}
@@ -90,12 +100,21 @@ func extract(body []byte, page *url.URL) (Preview, string) {
 	preview.Price, preview.Currency = offerPrice(offers)
 	if preview.Name == "" {
 		preview.Name = nameText(meta["og:title"])
+		if preview.Name == "" {
+			preview.Name = nameText(meta["twitter:title"])
+		}
 	}
 	if imageRef == "" {
 		imageRef = imageLink(meta["og:image"])
+		if imageRef == "" {
+			imageRef = imageLink(meta["twitter:image"])
+		}
 	}
 	if preview.Price == "" {
 		preview.Price, preview.Currency = pricePair(meta["product:price:amount"], meta["product:price:currency"])
+		if preview.Price == "" {
+			preview.Price, preview.Currency = pricePair(meta["og:price:amount"], meta["og:price:currency"])
+		}
 	}
 	return preview, imageRef
 }
