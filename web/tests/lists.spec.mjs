@@ -304,6 +304,48 @@ test("Link-first add is explicit, owner-only and leaves the form editable", asyn
     await Promise.all(contexts.map((context) => context.close()));
   }
 });
+for (const dismissal of ["Cancel", "Escape"]) {
+  test(`${dismissal} discards a delayed product preview`, async ({ page }) => {
+    await page.route("**/api/me", async (route) => {
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      const account = await response.json();
+      await route.fulfill({ response, json: { ...account, ProductPreview: true } });
+    });
+    await login(page, "Owner");
+    const listName = "Delayed preview fixture";
+    await page.getByText("Create a list", { exact: true }).click();
+    await page.getByLabel("List name", { exact: true }).fill(listName);
+    const date = new Date();
+    date.setUTCDate(date.getUTCDate() + 2);
+    await page.getByLabel("Occasion date", { exact: true }).fill(date.toISOString().slice(0, 10));
+    await page.getByRole("button", { name: "Create list", exact: true }).click();
+    await open(page, listName);
+
+    const preview = Promise.withResolvers();
+    await page.route("**/api/product_preview", (route) => preview.resolve(route), { times: 1 });
+    const sheet = page.getByRole("dialog", { name: "Add item from a link", includeHidden: true });
+    const form = page.getByRole("form", { name: "Item details" });
+    await page.getByRole("button", { name: "Add item", exact: true }).click();
+    await sheet.getByLabel("Product link").fill("https://shop.example.invalid/item");
+    await sheet.getByRole("button", { name: "Add", exact: true }).click();
+    const route = await preview.promise;
+    await expect(sheet.getByRole("button", { name: "Looking up link…" })).toBeDisabled();
+    await expect(form).toHaveCount(0);
+
+    const failed = page.waitForEvent("requestfailed", { predicate: (request) => request === route.request() });
+    if (dismissal === "Cancel") {
+      await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
+    } else {
+      await page.keyboard.press("Escape");
+    }
+    await expect(sheet).toHaveCount(0);
+    await route.fulfill({ json: { name: "Late product", price: "USD 12" } });
+    expect((await failed).failure().errorText).toBe("net::ERR_ABORTED");
+    await expect(form).toHaveCount(0);
+  });
+}
+
 test("long unbroken content wraps in both phone caller views", async ({
   browser,
 }) => {
