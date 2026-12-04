@@ -49,7 +49,7 @@ function ProductImagePicker({ list, onImage }) {
   const [busy, setBusy] = useState(false);
   const [imageURL, setImageURL] = useState("");
   const [status, setStatus] = useState("");
-  useEffect(() => () => pending.current?.abort(), []);
+  useLayoutEffect(() => () => pending.current?.abort(), []);
   async function replace(message, load, fallback) {
     if (pending.current) return;
     const controller = new AbortController();
@@ -195,6 +195,7 @@ function App() {
     [busy, setBusy] = useState(false),
     [editing, setEditing] = useState(null),
     [request, setRequest] = useState(empty),
+    [imagePickerVersion, setImagePickerVersion] = useState(0),
     [showLinkSheet, setShowLinkSheet] = useState(false),
     [previewFeedback, setPreviewFeedback] = useState(""),
     [showForm, setShowForm] = useState(false),
@@ -939,12 +940,15 @@ function App() {
                   <div>
                     {request.imagePreview && <img className="draft-product-image"
                       src={`/product-images/${body.List.ID}/draft-${request.imagePreview}`} alt="Product image preview" />}
-                    <button type="button" onClick={() => setRequest({ ...request, imageToken: "", imagePreview: "", replacementImage: false })}>
+                    <button type="button" onClick={() => {
+                      setImagePickerVersion((version) => version + 1);
+                      setRequest((draft) => ({ ...draft, imageToken: "", imagePreview: "", replacementImage: false }));
+                    }}>
                       Remove image
                     </button>
                   </div>
                 )}
-                {owner && !editing && productPreview && <ProductImagePicker list={body.List.ID}
+                {owner && !editing && productPreview && <ProductImagePicker key={imagePickerVersion} list={body.List.ID}
                   onImage={(result) => setRequest((draft) => ({ ...draft, Image: "", imageToken: result.image_token,
                     imagePreview: result.image_preview, replacementImage: true }))} />}
                 <button>Save item</button>
