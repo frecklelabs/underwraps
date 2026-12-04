@@ -74,8 +74,10 @@ function FillFromLink({ list, draft, setDraft }) {
         ...current,
         Name: current.Name || result.name || "",
         Price: current.Price || result.price || "",
+        imageToken: result.image_token || "",
+        includeImage: false,
       });
-      setFeedback(result.name || result.price
+      setFeedback(result.name || result.price || result.image_token
         ? "Check the details before saving. You can fill in anything missing."
         : "No details found. You can still fill them in manually.");
     } catch (error) {
@@ -91,6 +93,11 @@ function FillFromLink({ list, draft, setDraft }) {
     <button type="button" disabled={working || !safeLink(draft.Link)} onClick={fill}>
       {working ? "Looking up link…" : "Fill from link"}
     </button>
+    {draft.imageToken && !draft.Image && <label>
+      <input type="checkbox" checked={draft.includeImage}
+        onChange={(event) => setDraft((current) => ({ ...current, includeImage: event.target.checked }))} />
+      Include product image when saving
+    </label>}
     <small>Use a public product link, not a private or shared link.</small>
     <div role="status">{feedback}</div>
   </div>;
@@ -611,6 +618,8 @@ function App() {
                           {i.Quantity > 1 && <p>Wants {i.Quantity}</p>}
                           {i.Price && <p>{i.Price}</p>}
                           {i.Note && <p className="note">{i.Note}</p>}
+                          {!deleted && view.product_images?.[i.ID] && <img
+                            src={`/product-images/${body.List.ID}/${i.ID}`} alt="Product" width="160" loading="lazy" />}
                           {productLink && (
                             <a
                               target="_blank"
@@ -766,6 +775,7 @@ function App() {
                 onSubmit={(e) => {
                   e.preventDefault();
                   run(async () => {
+                    const { imageToken, includeImage, ...fields } = request;
                     await mutate(
                       editing
                         ? "update_request"
@@ -775,7 +785,8 @@ function App() {
                       {
                         list: body.List.ID,
                         item: editing || undefined,
-                        request,
+                        request: fields,
+                        image_token: owner && !editing && includeImage && !fields.Image ? imageToken : undefined,
                       },
                     );
                     setShowForm(false);
@@ -824,6 +835,7 @@ function App() {
                             [k]: k === "Quantity"
                               ? Number(e.target.value)
                               : e.target.value,
+                            ...(k === "Link" ? { imageToken: "", includeImage: false } : {}),
                           })
                         }
                       />

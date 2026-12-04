@@ -4,8 +4,10 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
+	"github.com/frecklelabs/underwraps/internal/data"
 	"github.com/frecklelabs/underwraps/internal/web"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -20,6 +22,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/auth/login", s.startLogin)
 	mux.HandleFunc("/auth/callback", s.callback)
 	mux.HandleFunc("/api/", s.api)
+	mux.HandleFunc("GET /product-images/{list}/{item}", s.productImage)
 	mux.HandleFunc("/mcp", s.mcp)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" {
@@ -46,7 +49,11 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		images := "'none'"
+		if s.preview != nil {
+			images = "'self'"
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src "+images+"; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		// The configured origin, never forwarded Host headers, defines browser security.
 		if r.Header.Get("Origin") != "" && r.Header.Get("Origin") != s.cfg.Origin {
 			http.Error(w, "origin denied", 403)
@@ -108,8 +115,40 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.productPreview(w, r, p.Identity, account.User.ID, raw)
 		return
 	}
+	if op == "add_request" && s.preview != nil {
+		s.addBrowserRequest(w, r, p.Identity, account.User.ID, raw)
+		return
+	}
 	p.Admin = account.Admin
 	out, err := s.operateBrowser(r.Context(), p, op, raw)
+	if err == nil && op == "detail" && s.preview != nil {
+		view := out.(data.View)
+		var list int64
+		var pictured []string
+		if view.Owner != nil {
+			list = view.Owner.List.ID
+			for _, item := range view.Owner.Items {
+				pictured = append(pictured, strconv.FormatInt(item.ID, 10))
+			}
+		} else {
+			list = view.Member.List.ID
+			for _, item := range view.Member.Items {
+				pictured = append(pictured, strconv.FormatInt(item.ID, 10))
+			}
+		}
+		if images, imageErr := s.store.ProductImageIDs(r.Context(), p.Identity, list); imageErr == nil && len(images) > 0 {
+			visible := map[string]bool{}
+			for _, item := range pictured {
+				if images[item] {
+					visible[item] = true
+				}
+			}
+			out = struct {
+				data.View
+				ProductImages map[string]bool `json:"product_images,omitempty"`
+			}{view, visible}
+		}
+	}
 	if err != nil {
 		code, message := publicError(err)
 		send(w, code, map[string]string{"error": message})

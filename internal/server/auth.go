@@ -113,6 +113,11 @@ func New(ctx context.Context, c Config, store *data.Store) (*Server, error) {
 	}
 	scopes := []string{oidc.ScopeOpenID, "profile"}
 	scopes = append(scopes, c.Scopes...)
+	if preview != nil {
+		if err := store.PrepareProductImages(ctx); err != nil {
+			return nil, errors.New("could not initialize product image storage")
+		}
+	}
 	return &Server{httpClient: client, cfg: c, store: store, oauth: oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, Endpoint: provider.Endpoint(), RedirectURL: c.Origin + "/auth/callback", Scopes: scopes}, browserVerifier: verifier(c.ClientID), mcpVerifier: verifier(c.MCPAudience), sessions: map[string]session{}, logins: map[string]login{}, clock: time.Now, preview: preview}, nil
 }
 func randomToken() string {

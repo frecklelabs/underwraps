@@ -1,0 +1,150 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"image"
+	"image/jpeg"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/frecklelabs/underwraps/internal/data"
+)
+
+func productImageFixture(t *testing.T, width int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, width, 4)), nil); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestProductJPEGValidation(t *testing.T) {
+	encode := func(value []byte) json.RawMessage {
+		raw, _ := json.Marshal(value)
+		return raw
+	}
+	valid := productImageFixture(t, 4)
+	withTrailer := append(bytes.Clone(valid), []byte("untrusted trailer")...)
+	clean := validatedProductJPEG(encode(withTrailer))
+	if len(clean) == 0 || bytes.Contains(clean, []byte("untrusted trailer")) {
+		t.Fatal("image was not re-encoded")
+	}
+	for _, raw := range []json.RawMessage{nil, []byte(`"???"`), encode([]byte("<svg>")), encode(valid[:len(valid)/2]), encode(productImageFixture(t, 513)), encode(make([]byte, 128<<10+1))} {
+		if len(validatedProductJPEG(raw)) != 0 {
+			t.Fatal("invalid image accepted")
+		}
+	}
+}
+
+func TestProductImageBrowserLifecycle(t *testing.T) {
+	fixture := newFixture(t)
+	owner, csrf := fixture.login(t, "owner")
+	viewer, viewerCSRF := fixture.login(t, "second")
+	ctx := context.Background()
+	list, err := fixture.store.CreateList(ctx, fixture.owner.Identity, "Image fixture", time.Now().AddDate(0, 0, 2).Format("2006-01-02"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listID := strconv.FormatInt(list.ID, 10)
+	if err := fixture.store.PrepareProductImages(ctx); err != nil {
+		t.Fatal(err)
+	}
+	client, err := newPreviewClient(previewFixtureEndpoint, previewFixtureToken())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.s.preview = client
+	response, _ := json.Marshal(map[string]any{"jpeg": productImageFixture(t, 4)})
+	calls := 0
+	client.client.Transport = previewTransport(func(*http.Request) (*http.Response, error) {
+		calls++
+		return previewReply(http.StatusOK, string(response)), nil
+	})
+	const productURL = "https://shop.example.invalid/item"
+	var preview previewFields
+	if err := json.Unmarshal(fixture.http(t, owner, csrf, "product_preview", previewInput{List: listID, URL: productURL}, 200), &preview); err != nil || preview.ImageToken == "" {
+		t.Fatal("image preview missing")
+	}
+	request := data.Request{Name: "Gift", Link: productURL, Quantity: 1}
+	args := map[string]any{"list": listID, "request": request, "image_token": preview.ImageToken}
+	fixture.http(t, viewer, viewerCSRF, "add_request", args, 404)
+	fixture.http(t, owner, "wrong", "add_request", args, 403)
+	wrongLink := request
+	wrongLink.Link += "/different"
+	args["request"] = wrongLink
+	fixture.http(t, owner, csrf, "add_request", args, 409)
+	args["request"] = request
+	var item struct{ ID string }
+	if err := json.Unmarshal(fixture.http(t, owner, csrf, "add_request", args, 200), &item); err != nil || item.ID == "" {
+		t.Fatal("save failed")
+	}
+	fixture.http(t, owner, csrf, "add_request", args, 409)
+	if calls != 1 {
+		t.Fatal("save or replay called the fetcher")
+	}
+	path := "/product-images/" + listID + "/" + item.ID
+	get := func(cookie *http.Cookie, path, site string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		r.Header.Set("Sec-Fetch-Site", site)
+		w := httptest.NewRecorder()
+		fixture.handler.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("image GET returned %d, want %d", w.Code, status)
+		}
+		return w
+	}
+	get(nil, path, "same-origin", 404)
+	get(owner, path, "cross-site", 404)
+	w := get(viewer, path, "same-origin", 200)
+	if w.Header().Get("Content-Type") != "image/jpeg" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" || w.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatal("unsafe image headers")
+	}
+	if _, err := jpeg.Decode(w.Body); err != nil {
+		t.Fatal("stored response is not JPEG")
+	}
+	detail := fixture.http(t, viewer, viewerCSRF, "detail", map[string]string{"list": listID}, 200)
+	if !bytes.Contains(detail, []byte(`"product_images":{"`+item.ID+`":true}`)) {
+		t.Fatal("browser projection missing visible image")
+	}
+	fixture.http(t, owner, csrf, "set_sharing", map[string]any{"list": listID, "access": []any{}}, 200)
+	get(viewer, path, "same-origin", 404)
+	get(owner, "/product-images/999/"+item.ID, "same-origin", 404)
+	fixture.http(t, owner, csrf, "delete_request", map[string]string{"list": listID, "item": item.ID}, 200)
+	get(owner, path, "same-origin", 404)
+	fixture.http(t, owner, csrf, "restore_request", map[string]string{"list": listID, "item": item.ID}, 200)
+	get(owner, path, "same-origin", 200)
+	fixture.http(t, owner, csrf, "update_request", map[string]any{"list": listID, "item": item.ID, "request": wrongLink}, 200)
+	get(owner, path, "same-origin", 404)
+}
+
+func TestPendingProductImageBounds(t *testing.T) {
+	client, err := newPreviewClient(previewFixtureEndpoint, previewFixtureToken())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	const link = "https://shop.example.invalid/item"
+	for list := int64(1); list <= 16; list++ {
+		if client.keepImage(1, list, link, []byte{1}, now) == "" {
+			t.Fatal("pending slots filled early")
+		}
+	}
+	if client.keepImage(1, 17, link, []byte{1}, now) != "" {
+		t.Fatal("pending image bound exceeded")
+	}
+	later := now.Add(10 * time.Minute)
+	token := client.keepImage(1, 17, link, []byte{1}, later)
+	if token == "" || len(client.takeImage(token, 2, 17, link, later)) != 0 || len(client.takeImage(token, 1, 18, link, later)) != 0 || len(client.takeImage(token, 1, 17, link, later.Add(10*time.Minute))) != 0 {
+		t.Fatal("pending image binding or expiry failed")
+	}
+}
