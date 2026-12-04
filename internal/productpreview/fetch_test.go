@@ -146,6 +146,32 @@ func TestOpenGraphAndAmbiguousOffers(t *testing.T) {
 	}
 }
 
+func TestMetadataFallbacks(t *testing.T) {
+	for _, test := range []struct{ name, body, title, image, price, currency string }{
+		{"unique metadata after mixed offers", `<meta property="product:price:amount" content="14.00">
+<meta property="product:price:currency" content="USD">
+<script type="application/ld+json">{"@type":"Product","offers":[{"price":1,"priceCurrency":"USD"},{"price":2,"priceCurrency":"EUR"}]}</script>`, "", "", "14.00", "USD"},
+		{"alternate metadata", `<meta name="twitter:title" content="Table lamp"><meta name="twitter:image" content="/lamp.png">
+<meta property="og:price:amount" content="14.00"><meta property="og:price:currency" content="USD">`, "Table lamp", "/lamp.png", "14.00", "USD"},
+		{"existing metadata takes precedence", `<meta property="og:title" content="Lamp"><meta name="twitter:title" content="Table lamp">
+<meta property="og:image" content="/og.png"><meta name="twitter:image" content="/twitter.png">
+<meta property="product:price:amount" content="14.00"><meta property="product:price:currency" content="USD">
+<meta property="og:price:amount" content="19"><meta property="og:price:currency" content="EUR">`, "Lamp", "/og.png", "14.00", "USD"},
+		{"conflicting value stays ambiguous", `<meta property="product:price:amount" content="14.00">
+<meta property="product:price:currency" content="USD"><meta property="product:price:currency" content="EUR">
+<meta property="product:price:currency" content="USD">`, "", "", "", ""},
+		{"price pairs stay separate", `<meta property="product:price:amount" content="14.00">
+<meta property="og:price:currency" content="USD">`, "", "", "", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			preview, asset := extract([]byte(test.body), nil)
+			if preview.Name != test.title || asset != test.image || preview.Price != test.price || preview.Currency != test.currency {
+				t.Fatalf("unexpected metadata: %+v, %q", preview, asset)
+			}
+		})
+	}
+}
+
 func TestStructuredOfferPrice(t *testing.T) {
 	for _, test := range []struct{ name, offers, price string }{
 		{"lowest offer", `[{"@type":"Offer","price":10,"priceCurrency":"USD"},{"price":"9.99","priceCurrency":"USD"}]`, "9.99"},
