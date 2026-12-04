@@ -88,6 +88,12 @@ func inspect(path string, src []byte) error {
 			return fmt.Errorf("%s: checker import outside checker command", path)
 		}
 		permitted := (p == "embed" && path == "internal/web/assets.go") || allowed[p] || (p == "github.com/frecklelabs/underwraps/internal/boundary" && path == "cmd/check-boundary/main.go") || (tooling && (strings.HasPrefix(p, "go/") || p == "bytes"))
+		if path == "internal/server/product_preview.go" {
+			switch p {
+			case "mime", "net", "regexp", "unicode":
+				permitted = true
+			}
+		}
 		if filepath.Dir(path) == "cmd/product-preview" && strings.HasPrefix(p, "github.com/frecklelabs/underwraps/") {
 			permitted = p == "github.com/frecklelabs/underwraps/internal/productpreview"
 		}
@@ -110,7 +116,7 @@ func inspect(path string, src []byte) error {
 	}
 	if inData {
 		exports := map[string]bool{}
-		for _, name := range strings.Fields(`Identity Config User Person Access Sharing People SetSharing Sharing Account SignIn SignInFromBrowser Request OwnerItem ViewerItem List OwnerView MemberView View Summary Page Store ErrMissing ErrArchived ErrInvalid ErrConflict Open Close Register Users SetUser SetUserSettings CreateList UpdateList ListDetail DeletedItems Lists AddRequest AddSurprise UpdateRequest DeleteRequest RestoreRequest MoveRequest Claim ReleaseClaim DeleteSurprise`) {
+		for _, name := range strings.Fields(`Identity Config User Person Access Sharing People SetSharing Sharing Account SignIn SignInFromBrowser Request OwnerItem ViewerItem List OwnerView MemberView View Summary Page Store ErrMissing ErrArchived ErrInvalid ErrConflict Open Close Register Users SetUser SetUserSettings CreateList UpdateList RequireActiveListOwner ListDetail DeletedItems Lists AddRequest AddSurprise UpdateRequest DeleteRequest RestoreRequest MoveRequest Claim ReleaseClaim DeleteSurprise`) {
 			exports[name] = true
 		}
 		checkExport := func(name string) error {

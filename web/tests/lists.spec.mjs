@@ -156,6 +156,75 @@ async function openSharing(page) {
     page.getByRole("region", { name: "Who can see this" }),
   ).toBeVisible();
 }
+test("Fill from link is explicit, owner-only and leaves the form editable", async ({ browser }) => {
+  const contexts = await Promise.all([0, 1].map(() => browser.newContext({ ignoreHTTPSErrors: true })));
+  try {
+    const [owner, manager] = await Promise.all(contexts.map((context) => context.newPage()));
+    let enabled = false;
+    for (const page of [owner, manager]) {
+      await page.route("**/api/me", async (route) => {
+        const response = await route.fetch();
+        if (!response.ok()) return route.fulfill({ response });
+        const account = await response.json();
+        await route.fulfill({ response, json: { ...account, ProductPreview: enabled } });
+      });
+    }
+    const listName = "Preview fixture";
+    await login(owner, "Owner");
+    await owner.getByText("Create a list", { exact: true }).click();
+    await owner.getByLabel("List name", { exact: true }).fill(listName);
+    const date = new Date();
+    date.setUTCDate(date.getUTCDate() + 2);
+    await owner.getByLabel("Occasion date", { exact: true }).fill(date.toISOString().slice(0, 10));
+    await owner.getByRole("button", { name: "Create list", exact: true }).click();
+    await open(owner, listName);
+    const fill = owner.getByRole("button", { name: "Fill from link", exact: true });
+    const addItem = owner.getByRole("button", { name: "Add item", exact: true });
+    await addItem.click();
+    await expect(fill).toHaveCount(0);
+    enabled = true;
+    await owner.reload();
+    await addItem.click();
+    const form = owner.getByRole("form", { name: "Item details" });
+    const link = form.getByLabel("Link", { exact: true });
+    const name = form.getByLabel("Name", { exact: true });
+    const price = form.getByLabel("Price", { exact: true });
+    await expect(fill).toBeDisabled();
+    let calls = 0;
+    await owner.route("**/api/product_preview", async (route) => {
+      calls++;
+      if (calls === 1) {
+        expect(route.request().postDataJSON()).toEqual({
+          list: new URL(owner.url()).searchParams.get("list"),
+          url: "https://shop.example.invalid/item",
+        });
+        await route.fulfill({ json: { name: "Supplier title", price: "USD 12" } });
+      } else {
+        await route.fulfill({ status: 502, json: { error: "Could not preview this link." } });
+      }
+    });
+    await link.fill("https://shop.example.invalid/item");
+    await name.fill("My title");
+    expect(calls).toBe(0);
+    await fill.click();
+    await expect(price).toHaveValue("USD 12");
+    await expect(name).toHaveValue("My title");
+    await expect(selected(owner).getByRole("article")).toHaveCount(0);
+    await link.fill("https://shop.example.invalid/other");
+    await fill.click();
+    await expect(form.getByRole("status")).toHaveText("Could not preview this link.");
+    await expect(name).toHaveValue("My title");
+    await form.getByRole("button", { name: "Save item", exact: true }).click();
+    await expect(selected(owner).getByRole("article", { name: "My title", exact: true })).toBeVisible();
+    expect(calls).toBe(2);
+    await login(manager, "Second");
+    await open(manager, listName);
+    await manager.getByRole("button", { name: "Add a surprise", exact: true }).click();
+    await expect(manager.getByRole("button", { name: "Fill from link", exact: true })).toHaveCount(0);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()));
+  }
+});
 test("long unbroken content wraps in both phone caller views", async ({
   browser,
 }) => {

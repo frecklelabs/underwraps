@@ -32,6 +32,11 @@ func (s *Store) writable(ctx context.Context, v Identity, id int64, owner bool) 
 	}
 	return l, u, nil
 }
+
+func (s *Store) RequireActiveListOwner(ctx context.Context, v Identity, id int64) error {
+	_, _, err := s.writable(ctx, v, id, true)
+	return err
+}
 func validList(name, date string) bool {
 	_, err := time.Parse("2006-01-02", date)
 	return name != "" && err == nil
