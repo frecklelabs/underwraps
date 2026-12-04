@@ -46,7 +46,7 @@ const listURL = (id, archived) => `/?list=${id}${archived ? "&archive=1" : ""}`;
 function ProductImageUpload({ list, onImage }) {
   const pending = useRef(null);
   const [status, setStatus] = useState("");
-  useEffect(() => () => pending.current?.abort(), []);
+  useLayoutEffect(() => () => pending.current?.abort(), []);
   async function upload(event) {
     const input = event.currentTarget;
     const file = input.files[0];
@@ -169,6 +169,7 @@ function App() {
     [busy, setBusy] = useState(false),
     [editing, setEditing] = useState(null),
     [request, setRequest] = useState(empty),
+    [imageUploadVersion, setImageUploadVersion] = useState(0),
     [showLinkSheet, setShowLinkSheet] = useState(false),
     [previewFeedback, setPreviewFeedback] = useState(""),
     [showForm, setShowForm] = useState(false),
@@ -913,12 +914,15 @@ function App() {
                   <div>
                     {request.imagePreview && <img className="draft-product-image"
                       src={`/product-images/${body.List.ID}/draft-${request.imagePreview}`} alt="Product image preview" />}
-                    <button type="button" onClick={() => setRequest({ ...request, imageToken: "", imagePreview: "", uploadedImage: false })}>
+                    <button type="button" onClick={() => {
+                      setImageUploadVersion((version) => version + 1);
+                      setRequest((draft) => ({ ...draft, imageToken: "", imagePreview: "", uploadedImage: false }));
+                    }}>
                       Remove image
                     </button>
                   </div>
                 )}
-                {owner && !editing && productPreview && <ProductImageUpload list={body.List.ID}
+                {owner && !editing && productPreview && <ProductImageUpload key={imageUploadVersion} list={body.List.ID}
                   onImage={(result) => setRequest((draft) => ({ ...draft, Image: "", imageToken: result.image_token,
                     imagePreview: result.image_preview, uploadedImage: true }))} />}
                 <button>Save item</button>

@@ -256,10 +256,34 @@ test("Link-first add is explicit, owner-only and leaves the form editable", asyn
     await addItem.click();
     await productLink.fill(example);
     await fill.click();
-    await form.getByRole("button", { name: "Remove image" }).click();
+    const uploadURL = "**/api/product_image_upload/*";
+    const replacement = Promise.withResolvers();
+    await owner.route(uploadURL, async (route) => {
+      await replacement.promise;
+      if (!route.request().failure()) {
+        await route.fulfill({ json: { image_token: "late-upload", image_preview: "late-preview" } });
+      }
+    }, { times: 1 });
+    try {
+      const [upload] = await Promise.all([
+        owner.waitForRequest(uploadURL),
+        form.getByLabel("Upload image", { exact: true }).setInputFiles({
+          name: "replacement.png", mimeType: "image/png", buffer: Buffer.from("mocked by fixture"),
+        }),
+      ]);
+      await expect(form.getByText("Uploading image…")).toBeVisible();
+      await Promise.all([
+        owner.waitForEvent("requestfailed", { predicate: (failed) => failed === upload, timeout: 5000 }),
+        form.getByRole("button", { name: "Remove image" }).click(),
+      ]);
+    } finally {
+      replacement.resolve();
+    }
     await expect(image).toHaveCount(0);
     await name.fill("No image");
-    expect(await saveAndReadSubmission("No image")).not.toHaveProperty("image_token");
+    const removed = await saveAndReadSubmission("No image");
+    expect(removed).not.toHaveProperty("image_token");
+    expect(removed.request.Image).toBe("");
 
     await addItem.click();
     await productLink.fill(example);
