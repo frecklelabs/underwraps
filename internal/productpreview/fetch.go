@@ -111,7 +111,7 @@ func (fetcher *Fetcher) Fetch(ctx context.Context, raw string) (Preview, error) 
 	if err != nil {
 		return Preview{}, err
 	}
-	preview, imageRef := extract(body)
+	preview, imageRef := extract(body, page)
 	if imageRef != "" && ctx.Err() == nil {
 		if asset, err := page.Parse(imageRef); err == nil && fetcher.normalize(asset) == nil {
 			if imageBody, _, err := readResource(ctx, client, asset, maxImage, "image/jpeg", "image/png"); err == nil {

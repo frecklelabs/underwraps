@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,11 +22,10 @@ import (
 var decimal = regexp.MustCompile(`^[0-9]{1,12}(\.[0-9]{1,4})?$`)
 var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
 
-func extract(body []byte) (Preview, string) {
+func extract(body []byte, page *url.URL) (Preview, string) {
 	tokens := html.NewTokenizer(bytes.NewReader(body))
 	meta := make(map[string]string)
-	var product map[string]any
-	count := 0
+	var products, groups []map[string]any
 	for kind := tokens.Next(); kind != html.ErrorToken; kind = tokens.Next() {
 		if kind != html.StartTagToken && kind != html.SelfClosingTagToken {
 			continue
@@ -49,9 +49,10 @@ func extract(body []byte) (Preview, string) {
 				var data any
 				if json.Valid(tokens.Raw()) && decoder.Decode(&data) == nil {
 					for _, candidate := range nodes(data) {
-						if typed(candidate, "Product") {
-							count++
-							product = candidate
+						if typed(candidate, "ProductGroup") {
+							groups = append(groups, candidate)
+						} else if typed(candidate, "Product") {
+							products = append(products, candidate)
 						}
 					}
 				}
@@ -60,8 +61,17 @@ func extract(body []byte) (Preview, string) {
 	}
 	var preview Preview
 	var imageRef string
-	if count == 1 {
-		preview.Name = nameText(stringValue(product["name"]))
+	var primary, group map[string]any
+	if len(groups) == 1 {
+		group = groups[0]
+		primary = matchingVariant(group["hasVariant"], page)
+	} else if len(groups) == 0 && len(products) == 1 {
+		primary = products[0]
+	}
+	for _, product := range []map[string]any{primary, group} {
+		if preview.Name == "" {
+			preview.Name = nameText(stringValue(product["name"]))
+		}
 		asset := product["image"]
 		if list, ok := asset.([]any); ok && len(list) > 0 {
 			asset = list[0]
@@ -69,9 +79,15 @@ func extract(body []byte) (Preview, string) {
 		if object, ok := asset.(map[string]any); ok {
 			asset = object["url"]
 		}
-		imageRef = imageLink(stringValue(asset))
-		preview.Price, preview.Currency = offerPrice(product["offers"])
+		if imageRef == "" {
+			imageRef = imageLink(stringValue(asset))
+		}
 	}
+	offers := primary["offers"]
+	if offers == nil {
+		offers = group["offers"]
+	}
+	preview.Price, preview.Currency = offerPrice(offers)
 	if preview.Name == "" {
 		preview.Name = nameText(meta["og:title"])
 	}
@@ -82,6 +98,36 @@ func extract(body []byte) (Preview, string) {
 		preview.Price, preview.Currency = pricePair(meta["product:price:amount"], meta["product:price:currency"])
 	}
 	return preview, imageRef
+}
+
+func matchingVariant(value any, page *url.URL) map[string]any {
+	if page == nil {
+		return nil
+	}
+	variants, ok := value.([]any)
+	if !ok {
+		variants = []any{value}
+	}
+	var match map[string]any
+	for _, member := range variants {
+		candidate, ok := member.(map[string]any)
+		if !ok || !typed(candidate, "Product") {
+			continue
+		}
+		reference := stringValue(candidate["url"])
+		if reference == "" || len(reference) > maxURL {
+			continue
+		}
+		resolved, err := page.Parse(reference)
+		if err != nil || resolved.String() != page.String() {
+			continue
+		}
+		if match != nil {
+			return nil
+		}
+		match = candidate
+	}
+	return match
 }
 
 func offerPrice(value any) (price, currency string) {
