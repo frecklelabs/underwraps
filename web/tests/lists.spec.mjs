@@ -156,7 +156,7 @@ async function openSharing(page) {
     page.getByRole("region", { name: "Who can see this" }),
   ).toBeVisible();
 }
-test("Fill from link is explicit, owner-only and leaves the form editable", async ({ browser }) => {
+test("Link-first add is explicit, owner-only and leaves the form editable", async ({ browser }) => {
   const contexts = await Promise.all([0, 1].map(() => browser.newContext({ ignoreHTTPSErrors: true })));
   try {
     const [owner, manager] = await Promise.all(contexts.map((context) => context.newPage()));
@@ -178,40 +178,50 @@ test("Fill from link is explicit, owner-only and leaves the form editable", asyn
     await owner.getByLabel("Occasion date", { exact: true }).fill(date.toISOString().slice(0, 10));
     await owner.getByRole("button", { name: "Create list", exact: true }).click();
     await open(owner, listName);
-    const fill = owner.getByRole("button", { name: "Fill from link", exact: true });
+    const sheet = owner.getByRole("dialog", { name: "Add item from a link" });
+    const form = owner.getByRole("form", { name: "Item details" });
+    const fill = sheet.getByRole("button", { name: "Add", exact: true });
+    const productLink = sheet.getByLabel("Product link");
+    const example = "https://shop.example.invalid/item";
     const addItem = owner.getByRole("button", { name: "Add item", exact: true });
     await addItem.click();
-    await expect(fill).toHaveCount(0);
+    await expect(form).toBeVisible();
+    await expect(sheet).toHaveCount(0);
     enabled = true;
     await owner.reload();
     await addItem.click();
-    const form = owner.getByRole("form", { name: "Item details" });
     const link = form.getByLabel("Link", { exact: true });
     const name = form.getByLabel("Name", { exact: true });
     const price = form.getByLabel("Price", { exact: true });
     await expect(fill).toBeDisabled();
+    await expect(form).toHaveCount(0);
     let calls = 0;
     await owner.route("**/api/product_preview", async (route) => {
       calls++;
       if (calls <= 3) {
         expect(route.request().postDataJSON()).toEqual({
           list: new URL(owner.url()).searchParams.get("list"),
-          url: "https://shop.example.invalid/item",
+          url: example,
         });
-        await route.fulfill({ json: { name: "Supplier title", price: "USD 12", image_token: "fixture-token" } });
+        await route.fulfill({ json: { name: "Supplier title", price: "USD 12", image_token: "fixture-token", image_preview: "fixture-preview" } });
       } else {
         await route.fulfill({ status: 502, json: { error: "Could not preview this link." } });
       }
     });
-    await link.fill("https://shop.example.invalid/item");
-    await name.fill("My title");
+    await productLink.fill(example);
+    await sheet.getByRole("button", { name: "Add manually" }).click();
+    await expect(link).toHaveValue(example);
     expect(calls).toBe(0);
+    await form.getByRole("button", { name: "Cancel" }).click();
+    await addItem.click();
+    await productLink.fill(example);
     await fill.click();
     await expect(price).toHaveValue("USD 12");
-    await expect(name).toHaveValue("My title");
-    const includeImage = form.getByRole("checkbox", { name: "Include product image when saving" });
-    await expect(includeImage).toBeVisible();
-    await expect(includeImage).not.toBeChecked();
+    await expect(name).toHaveValue("Supplier title");
+    await name.fill("My title");
+    const image = form.getByRole("img", { name: "Product image preview" });
+    await expect(image).toHaveAttribute("src", /^\/product-images\/\d+\/draft-fixture-preview$/);
+    await expect(form.getByRole("checkbox")).toHaveCount(0);
     await expect(selected(owner).getByRole("article")).toHaveCount(0);
     const save = form.getByRole("button", { name: "Save item", exact: true });
     async function saveAndReadSubmission(itemName) {
@@ -222,8 +232,6 @@ test("Fill from link is explicit, owner-only and leaves the form editable", asyn
       await expect(selected(owner).getByRole("article", { name: itemName, exact: true })).toBeVisible();
       return submission.postDataJSON();
     }
-    expect(await saveAndReadSubmission("My title")).not.toHaveProperty("image_token");
-
     let imageSubmission;
     await owner.route("**/api/add_request", async (route) => {
       const payload = route.request().postDataJSON();
@@ -231,24 +239,30 @@ test("Fill from link is explicit, owner-only and leaves the form editable", asyn
       delete payload.image_token;
       await route.continue({ postData: JSON.stringify(payload) });
     }, { times: 1 });
-    await addItem.click();
-    await link.fill("https://shop.example.invalid/item");
-    await name.fill("With product image");
-    await fill.click();
-    await includeImage.check();
-    await saveAndReadSubmission("With product image");
+    await saveAndReadSubmission("My title");
     expect(imageSubmission).toBe("fixture-token");
 
     await addItem.click();
-    await link.fill("https://shop.example.invalid/item");
-    await name.fill("Edited link");
+    await productLink.fill(example);
     await fill.click();
-    await includeImage.check();
+    await form.getByRole("button", { name: "Remove image" }).click();
+    await expect(image).toHaveCount(0);
+    await name.fill("No image");
+    expect(await saveAndReadSubmission("No image")).not.toHaveProperty("image_token");
+
+    await addItem.click();
+    await productLink.fill(example);
+    await fill.click();
     await link.fill("https://shop.example.invalid/other");
-    await expect(includeImage).toHaveCount(0);
+    await expect(image).toHaveCount(0);
+    await form.getByRole("button", { name: "Cancel" }).click();
+
+    await addItem.click();
+    await productLink.fill("https://shop.example.invalid/other");
     await fill.click();
     await expect(form.getByRole("status")).toHaveText("Could not preview this link.");
-    await expect(name).toHaveValue("Edited link");
+    await expect(link).toHaveValue("https://shop.example.invalid/other");
+    await name.fill("Edited link");
     const manual = await saveAndReadSubmission("Edited link");
     expect(manual).not.toHaveProperty("image_token");
     expect(manual.request.Link).toBe("https://shop.example.invalid/other");
@@ -256,7 +270,7 @@ test("Fill from link is explicit, owner-only and leaves the form editable", asyn
     await login(manager, "Second");
     await open(manager, listName);
     await manager.getByRole("button", { name: "Add a surprise", exact: true }).click();
-    await expect(manager.getByRole("button", { name: "Fill from link", exact: true })).toHaveCount(0);
+    await expect(manager.getByRole("dialog", { name: "Add item from a link" })).toHaveCount(0);
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
   }

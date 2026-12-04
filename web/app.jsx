@@ -56,51 +56,56 @@ function ownerLabel(id, people, me) {
   return person ? personLabel(person, people, me) : "Shared list";
 }
 
-function FillFromLink({ list, draft, setDraft }) {
+function ProductLinkSheet({ list, onDetails, onClose }) {
+  const dialog = useRef(null);
   const pending = useRef(null);
+  const [link, setLink] = useState("");
   const [working, setWorking] = useState(false);
-  const [feedback, setFeedback] = useState(null);
-  useEffect(() => () => pending.current?.abort(), []);
+  useLayoutEffect(() => {
+    dialog.current.showModal();
+    return () => pending.current?.abort();
+  }, []);
   async function fill() {
-    if (pending.current) return;
+    if (pending.current || !safeLink(link)) return;
     const controller = new AbortController();
     pending.current = controller;
     setWorking(true);
-    setFeedback(null);
     try {
-      const result = await api("product_preview", { list, url: draft.Link }, controller.signal);
+      const result = await api("product_preview", { list, url: link }, controller.signal);
       if (controller.signal.aborted) return;
-      setDraft((current) => current.Link !== draft.Link ? current : {
-        ...current,
-        Name: current.Name || result.name || "",
-        Price: current.Price || result.price || "",
+      onDetails({
+        ...empty,
+        Link: link,
+        Name: result.name || "",
+        Price: result.price || "",
         imageToken: result.image_token || "",
-        includeImage: false,
-      });
-      setFeedback(result.name || result.price || result.image_token
+        imagePreview: result.image_preview || "",
+      }, result.name || result.price || result.image_token
         ? "Check the details before saving. You can fill in anything missing."
         : "No details found. You can still fill them in manually.");
     } catch (error) {
       if (!controller.signal.aborted) {
-        setFeedback(error.message || "Could not preview this link. Fill in the details manually.");
+        onDetails({ ...empty, Link: link }, error.message || "Could not preview this link. Fill in the details manually.");
       }
-    } finally {
-      pending.current = null;
-      if (!controller.signal.aborted) setWorking(false);
     }
   }
-  return <div>
-    <button type="button" disabled={working || !safeLink(draft.Link)} onClick={fill}>
-      {working ? "Looking up link…" : "Fill from link"}
-    </button>
-    {draft.imageToken && !draft.Image && <label>
-      <input type="checkbox" checked={draft.includeImage}
-        onChange={(event) => setDraft((current) => ({ ...current, includeImage: event.target.checked }))} />
-      Include product image when saving
-    </label>}
-    <small>Use a public product link, not a private or shared link.</small>
-    <div role="status">{feedback}</div>
-  </div>;
+  return <dialog className="sharing" ref={dialog} aria-label="Add item from a link" onClose={onClose}>
+    <form onSubmit={(event) => { event.preventDefault(); fill(); }}>
+      <h3>Add item</h3>
+      <label>Product link
+        <input type="url" value={link} disabled={working} onChange={(event) => setLink(event.target.value)} />
+      </label>
+      <small>Use a public product link, not a private or shared link.</small>
+      <div className="row">
+        <button disabled={working || !safeLink(link)}>{working ? "Looking up link…" : "Add"}</button>
+        <button type="button" onClick={() => {
+          pending.current?.abort();
+          onDetails({ ...empty, Link: safeLink(link) ? link : "" });
+        }}>Add manually</button>
+        <button type="button" onClick={() => dialog.current.close()}>Cancel</button>
+      </div>
+    </form>
+  </dialog>;
 }
 
 function App() {
@@ -117,6 +122,8 @@ function App() {
     [busy, setBusy] = useState(false),
     [editing, setEditing] = useState(null),
     [request, setRequest] = useState(empty),
+    [showLinkSheet, setShowLinkSheet] = useState(false),
+    [previewFeedback, setPreviewFeedback] = useState(""),
     [showForm, setShowForm] = useState(false),
     [users, setUsers] = useState(null),
     [people, setPeople] = useState([]),
@@ -658,6 +665,7 @@ function App() {
                                   <button
                                     onClick={() => {
                                       setEditing(i.ID);
+                                      setPreviewFeedback("");
                                       setRequest(pick(i));
                                       setShowForm(true);
                                     }}
@@ -766,8 +774,20 @@ function App() {
               <button onClick={() => {
                 setEditing(null);
                 setRequest(empty);
-                setShowForm(true);
+                setPreviewFeedback("");
+                setShowForm(!(owner && productPreview));
+                setShowLinkSheet(owner && productPreview);
               }}>{owner ? "Add item" : "Add a surprise"}</button>
+            )}
+            {owner && !body.List.Archived && !deleted && showLinkSheet && (
+              <ProductLinkSheet key={body.List.ID} list={body.List.ID}
+                onClose={() => setShowLinkSheet(false)}
+                onDetails={(draft, feedback = "") => {
+                  setRequest(draft);
+                  setPreviewFeedback(feedback);
+                  setShowLinkSheet(false);
+                  setShowForm(true);
+                }} />
             )}
             {!body.List.Archived && !deleted && showForm && (
               <form
@@ -775,7 +795,7 @@ function App() {
                 onSubmit={(e) => {
                   e.preventDefault();
                   run(async () => {
-                    const { imageToken, includeImage, ...fields } = request;
+                    const { imageToken, imagePreview, ...fields } = request;
                     await mutate(
                       editing
                         ? "update_request"
@@ -786,7 +806,7 @@ function App() {
                         list: body.List.ID,
                         item: editing || undefined,
                         request: fields,
-                        image_token: owner && !editing && includeImage && !fields.Image ? imageToken : undefined,
+                        image_token: owner && !editing && !fields.Image ? imageToken || undefined : undefined,
                       },
                     );
                     setShowForm(false);
@@ -798,6 +818,7 @@ function App() {
                 <h3>
                   {editing ? "Edit item" : owner ? "New item" : "New surprise"}
                 </h3>
+                {previewFeedback && <p role="status">{previewFeedback}</p>}
                 {[
                   "Name",
                   "Link",
@@ -806,7 +827,6 @@ function App() {
                   "Image",
                   "Quantity",
                 ].map((k) => (
-                  <React.Fragment key={k}>
                   <label key={k}>
                     {k}
                     {k === "Note" ? (
@@ -835,17 +855,22 @@ function App() {
                             [k]: k === "Quantity"
                               ? Number(e.target.value)
                               : e.target.value,
-                            ...(k === "Link" ? { imageToken: "", includeImage: false } : {}),
+                            ...((k === "Link" || k === "Image") ? { imageToken: "", imagePreview: "" } : {}),
                           })
                         }
                       />
                     )}
                   </label>
-                  {k === "Link" && owner && !editing && productPreview && (
-                    <FillFromLink key={request.Link} list={body.List.ID} draft={request} setDraft={setRequest} />
-                  )}
-                  </React.Fragment>
                 ))}
+                {request.imageToken && (
+                  <div>
+                    {request.imagePreview && <img className="draft-product-image"
+                      src={`/product-images/${body.List.ID}/draft-${request.imagePreview}`} alt="Product image preview" />}
+                    <button type="button" onClick={() => setRequest({ ...request, imageToken: "", imagePreview: "" })}>
+                      Remove image
+                    </button>
+                  </div>
+                )}
                 <button>Save item</button>
                 <button type="button" onClick={() => setShowForm(false)}>
                   Cancel
