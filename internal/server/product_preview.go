@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image/jpeg"
 	"io"
 	"mime"
 	"net"
@@ -39,6 +40,7 @@ type previewClient struct {
 	slots    chan struct{}
 	mu       sync.Mutex
 	next     map[int64]time.Time
+	images   map[string]pendingProductImage
 }
 
 type previewInput struct {
@@ -47,8 +49,9 @@ type previewInput struct {
 }
 
 type previewFields struct {
-	Name  string `json:"name,omitempty"`
-	Price string `json:"price,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Price      string `json:"price,omitempty"`
+	ImageToken string `json:"image_token,omitempty"`
 }
 
 func newPreviewClient(rawEndpoint, token string) (*previewClient, error) {
@@ -77,8 +80,9 @@ func newPreviewClient(rawEndpoint, token string) (*previewClient, error) {
 				IdleConnTimeout:        30 * time.Second,
 			},
 		},
-		slots: make(chan struct{}, 2),
-		next:  make(map[int64]time.Time),
+		slots:  make(chan struct{}, 2),
+		next:   make(map[int64]time.Time),
+		images: make(map[string]pendingProductImage),
 	}, nil
 }
 
@@ -118,28 +122,28 @@ func (client *previewClient) admit(user int64, now time.Time) bool {
 	return true
 }
 
-func (client *previewClient) fetch(ctx context.Context, productURL string) (previewFields, bool) {
+func (client *previewClient) fetch(ctx context.Context, productURL string) (previewFields, []byte, bool) {
 	body, _ := json.Marshal(struct {
 		URL string `json:"url"`
 	}{productURL})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, client.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return previewFields{}, false
+		return previewFields{}, nil, false
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+client.token)
 	response, err := client.client.Do(request)
 	if err != nil {
-		return previewFields{}, false
+		return previewFields{}, nil, false
 	}
 	defer response.Body.Close()
 	mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" || response.StatusCode != http.StatusOK || response.ContentLength > previewReplyLimit {
-		return previewFields{}, false
+		return previewFields{}, nil, false
 	}
 	payload, err := io.ReadAll(io.LimitReader(response.Body, previewReplyLimit+1))
 	if err != nil || len(payload) > previewReplyLimit {
-		return previewFields{}, false
+		return previewFields{}, nil, false
 	}
 	var reply *struct {
 		Name     string          `json:"name"`
@@ -148,7 +152,7 @@ func (client *previewClient) fetch(ctx context.Context, productURL string) (prev
 		JPEG     json.RawMessage `json:"jpeg"`
 	}
 	if len(bytes.TrimSpace(payload)) == 0 || decode(payload, &reply) != nil || reply == nil {
-		return previewFields{}, false
+		return previewFields{}, nil, false
 	}
 	var fields previewFields
 	name := strings.TrimSpace(reply.Name)
@@ -160,7 +164,27 @@ func (client *previewClient) fetch(ctx context.Context, productURL string) (prev
 	if previewPrice.MatchString(reply.Price) && previewCurrency.MatchString(reply.Currency) {
 		fields.Price = reply.Currency + " " + reply.Price
 	}
-	return fields, true
+	return fields, validatedProductJPEG(reply.JPEG), true
+}
+
+func validatedProductJPEG(raw json.RawMessage) []byte {
+	var incoming []byte
+	if json.Unmarshal(raw, &incoming) != nil || len(incoming) == 0 || len(incoming) > 128<<10 {
+		return nil
+	}
+	config, err := jpeg.DecodeConfig(bytes.NewReader(incoming))
+	if err != nil || config.Width < 1 || config.Height < 1 || config.Width > 512 || config.Height > 512 {
+		return nil
+	}
+	pixels, err := jpeg.Decode(bytes.NewReader(incoming))
+	if err != nil {
+		return nil
+	}
+	var clean bytes.Buffer
+	if jpeg.Encode(&clean, pixels, &jpeg.Options{Quality: 75}) != nil || clean.Len() > 128<<10 {
+		return nil
+	}
+	return clean.Bytes()
 }
 
 func (s *Server) productPreview(w http.ResponseWriter, r *http.Request, identity data.Identity, user int64, raw []byte) {
@@ -194,10 +218,13 @@ func (s *Server) productPreview(w http.ResponseWriter, r *http.Request, identity
 		send(w, http.StatusTooManyRequests, map[string]string{"error": "Wait a minute before trying another link. You can still fill in the details manually."})
 		return
 	}
-	fields, ok := s.preview.fetch(r.Context(), productURL)
+	fields, jpeg, ok := s.preview.fetch(r.Context(), productURL)
 	if !ok {
 		send(w, http.StatusBadGateway, map[string]string{"error": "Could not preview this link. You can still fill in the details manually."})
 		return
+	}
+	if len(jpeg) != 0 {
+		fields.ImageToken = s.preview.keepImage(user, id(input.List), productURL, jpeg, s.clock())
 	}
 	send(w, http.StatusOK, fields)
 }

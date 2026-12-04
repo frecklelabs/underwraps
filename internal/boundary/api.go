@@ -13,25 +13,29 @@ import (
 // Operation signatures are a reviewed contract: new methods, receiver changes,
 // viewer removal, raw query parameters and interface returns require review here.
 var operations = map[string]bool{
-	`func (s *Store) People(ctx context.Context, v Identity) ([]Person, error)`:                                         true,
-	`func (s *Store) Sharing(ctx context.Context, v Identity, list int64) (Sharing, error)`:                             true,
-	`func (s *Store) SetSharing(ctx context.Context, v Identity, list int64, access []Access) error`:                    true,
-	`func (s *Store) SignIn(ctx context.Context, v Identity, name string, claims []string) (Account, error)`:            true,
-	`func (s *Store) SignInFromBrowser(ctx context.Context, v Identity, name string, claims []string) (Account, error)`: true,
-	`func (s *Store) AddRequest(ctx context.Context, v Identity, list int64, r Request) (OwnerItem, error)`:             true,
-	`func (s *Store) AddSurprise(ctx context.Context, v Identity, list int64, r Request) (int64, error)`:                true,
-	`func (s *Store) UpdateRequest(ctx context.Context, v Identity, list, id int64, r Request) (OwnerItem, error)`:      true,
-	`func (s *Store) DeleteRequest(ctx context.Context, v Identity, list, id int64) (OwnerItem, error)`:                 true,
-	`func (s *Store) RestoreRequest(ctx context.Context, v Identity, list, id int64) (OwnerItem, error)`:                true,
-	`func (s *Store) Claim(ctx context.Context, v Identity, list, item int64) error`:                                    true,
-	`func (s *Store) ReleaseClaim(ctx context.Context, v Identity, list, item int64) error`:                             true,
-	`func (s *Store) DeleteSurprise(ctx context.Context, v Identity, list, item int64) error`:                           true,
-	`func (s *Store) CreateList(ctx context.Context, v Identity, name, date string) (List, error)`:                      true,
-	`func (s *Store) UpdateList(ctx context.Context, v Identity, id int64, name, date string) (List, error)`:            true,
-	`func (s *Store) RequireActiveListOwner(ctx context.Context, v Identity, id int64) error`:                           true,
-	`func (s *Store) ListDetail(ctx context.Context, v Identity, id int64, p Page) (View, error)`:                       true,
-	`func (s *Store) DeletedItems(ctx context.Context, v Identity, id int64, p Page) (OwnerView, error)`:                true,
-	`func (s *Store) Lists(ctx context.Context, v Identity, archived bool, p Page) ([]Summary, error)`:                  true,
+	`func (s *Store) People(ctx context.Context, v Identity) ([]Person, error)`:                                                   true,
+	`func (s *Store) Sharing(ctx context.Context, v Identity, list int64) (Sharing, error)`:                                       true,
+	`func (s *Store) SetSharing(ctx context.Context, v Identity, list int64, access []Access) error`:                              true,
+	`func (s *Store) SignIn(ctx context.Context, v Identity, name string, claims []string) (Account, error)`:                      true,
+	`func (s *Store) SignInFromBrowser(ctx context.Context, v Identity, name string, claims []string) (Account, error)`:           true,
+	`func (s *Store) AddRequest(ctx context.Context, v Identity, list int64, r Request) (OwnerItem, error)`:                       true,
+	`func (s *Store) AddRequestWithImage(ctx context.Context, v Identity, list int64, r Request, jpeg []byte) (OwnerItem, error)`: true,
+	`func (s *Store) PrepareProductImages(ctx context.Context) error`:                                                             true,
+	`func (s *Store) ProductImageIDs(ctx context.Context, v Identity, list int64) (map[string]bool, error)`:                       true,
+	`func (s *Store) ProductImage(ctx context.Context, v Identity, list, item int64) ([]byte, error)`:                             true,
+	`func (s *Store) AddSurprise(ctx context.Context, v Identity, list int64, r Request) (int64, error)`:                          true,
+	`func (s *Store) UpdateRequest(ctx context.Context, v Identity, list, id int64, r Request) (OwnerItem, error)`:                true,
+	`func (s *Store) DeleteRequest(ctx context.Context, v Identity, list, id int64) (OwnerItem, error)`:                           true,
+	`func (s *Store) RestoreRequest(ctx context.Context, v Identity, list, id int64) (OwnerItem, error)`:                          true,
+	`func (s *Store) Claim(ctx context.Context, v Identity, list, item int64) error`:                                              true,
+	`func (s *Store) ReleaseClaim(ctx context.Context, v Identity, list, item int64) error`:                                       true,
+	`func (s *Store) DeleteSurprise(ctx context.Context, v Identity, list, item int64) error`:                                     true,
+	`func (s *Store) CreateList(ctx context.Context, v Identity, name, date string) (List, error)`:                                true,
+	`func (s *Store) UpdateList(ctx context.Context, v Identity, id int64, name, date string) (List, error)`:                      true,
+	`func (s *Store) RequireActiveListOwner(ctx context.Context, v Identity, id int64) error`:                                     true,
+	`func (s *Store) ListDetail(ctx context.Context, v Identity, id int64, p Page) (View, error)`:                                 true,
+	`func (s *Store) DeletedItems(ctx context.Context, v Identity, id int64, p Page) (OwnerView, error)`:                          true,
+	`func (s *Store) Lists(ctx context.Context, v Identity, archived bool, p Page) ([]Summary, error)`:                            true,
 	`func Open(c Config) (*Store, error)`: true,
 	`func (s *Store) Close() error`:       true,
 	`func (s *Store) Register(ctx context.Context, v Identity, name string) (User, error)`:                                                                         true,
@@ -69,7 +73,7 @@ func checkAPI(files []*ast.File) error {
 						// Shadowing error with a context alias would otherwise
 						// turn an approved error result into a capability return.
 						switch t.Name.Name {
-						case "error", "string", "int", "int64", "bool":
+						case "error", "string", "int", "int64", "bool", "byte":
 							return fmt.Errorf("data API shadows approved signature type %s", t.Name.Name)
 						}
 						if _, exists := defs[t.Name.Name]; exists {

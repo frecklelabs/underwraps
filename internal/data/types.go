@@ -8,10 +8,11 @@ import (
 )
 
 var (
-	ErrMissing  = errors.New("not found")
-	ErrArchived = errors.New("list is archived")
-	ErrInvalid  = errors.New("invalid input")
-	ErrConflict = errors.New("already claimed")
+	ErrMissing              = errors.New("not found")
+	ErrArchived             = errors.New("list is archived")
+	ErrInvalid              = errors.New("invalid input")
+	ErrConflict             = errors.New("already claimed")
+	ErrProductImageCapacity = errors.New("product image storage is full")
 )
 
 type Identity struct {
