@@ -119,8 +119,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := sess.Principal
-	if op == "product_preview" {
-		s.productPreview(w, r, p.Identity, account.User.ID, raw)
+	if op == "product_preview" || op == "product_image_url" {
+		s.productPreview(w, r, p.Identity, account.User.ID, raw, op == "product_image_url")
 		return
 	}
 	if op == "add_request" && s.preview != nil {

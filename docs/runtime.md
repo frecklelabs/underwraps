@@ -107,7 +107,13 @@ and 4 million pixels), and serves only a newly encoded JPEG (at most 512 per
 axis and 128 KiB). It stores no original bytes, filename or metadata. Uploads
 share the preview's two processing slots and per-owner budget; even rejected
 admitted uploads count. The pending copy is owner/list scoped and is attached
-only on Save. Uploads use no network fetch; replacing by URL is separate.
+only on Save. Uploads use no network fetch. **Use image URL** sends only the
+normalized public image URL to the same isolated fetcher on `/preview/image`.
+It accepts actual JPEG or PNG responses up to 2 MiB, applies the same DNS,
+redirect, timeout and re-encoding rules as embedded preview images, and never
+returns the source URL to the browser or stores it on the item. Each admitted
+copy attempt spends the shared allowance. A failed copy leaves the old draft
+image in place. A successful copy, like an upload, survives product link edits.
 
 The separately packaged `cmd/product-preview` fetcher binds to loopback by
 default and accepts `POST /preview` with a JSON `url` field. The fetcher uses
