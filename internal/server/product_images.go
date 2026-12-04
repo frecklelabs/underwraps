@@ -2,7 +2,9 @@ package server
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/frecklelabs/underwraps/internal/data"
@@ -13,6 +15,36 @@ type pendingProductImage struct {
 	link       string
 	jpeg       []byte
 	expires    time.Time
+}
+
+func cleanProductLink(raw string) string {
+	target, err := url.Parse(raw)
+	if err != nil || target.RawQuery == "" {
+		return raw
+	}
+	pairs := strings.Split(target.RawQuery, "&")
+	kept := pairs[:0]
+	for _, pair := range pairs {
+		key, _, _ := strings.Cut(pair, "=")
+		decoded, err := url.QueryUnescape(key)
+		if err == nil && isProductTracking(strings.ToLower(decoded)) {
+			continue
+		}
+		kept = append(kept, pair)
+	}
+	if len(kept) == len(pairs) {
+		return raw
+	}
+	target.RawQuery, target.ForceQuery = strings.Join(kept, "&"), false
+	return target.String()
+}
+
+func isProductTracking(name string) bool {
+	switch name {
+	case "gclid", "dclid", "gbraid", "wbraid", "fbclid", "msclkid", "ttclid":
+		return true
+	}
+	return strings.HasPrefix(name, "utm_") || strings.HasPrefix(name, "gad_")
 }
 
 func (client *previewClient) keepImage(user, list int64, link string, jpeg []byte, now time.Time) string {
@@ -51,6 +83,7 @@ func (s *Server) addBrowserRequest(w http.ResponseWriter, r *http.Request, ident
 		send(w, http.StatusBadRequest, map[string]string{"error": "invalid input"})
 		return
 	}
+	input.Request.Link = cleanProductLink(input.Request.Link)
 	list := id(input.List)
 	var item any
 	var err error

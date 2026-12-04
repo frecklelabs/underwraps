@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -108,15 +109,27 @@ func (fetcher *Fetcher) Fetch(ctx context.Context, raw string) (Preview, error) 
 		request.Header.Del("Referer")
 		return fetcher.normalize(request.URL)
 	}}
-	body, page, err := readResource(ctx, client, target, maxHTML, "text/html")
+	var pageStats, imageStats resourceStats
+	var preview Preview
+	defer func() {
+		log.Printf("product_preview host=%q status=%d bytes=%d outcome=%s name=%t price=%t image=%t image_status=%d image_bytes=%d image_outcome=%s",
+			target.Hostname(), pageStats.status, pageStats.bytes, pageStats.outcome, preview.Name != "", preview.Price != "", len(preview.JPEG) != 0,
+			imageStats.status, imageStats.bytes, imageStats.outcome)
+	}()
+	imageStats.outcome = "not_requested"
+	body, page, err := readResource(ctx, client, target, maxHTML, &pageStats, "text/html")
 	if err != nil {
 		return Preview{}, err
 	}
 	preview, imageRef := extract(body, page)
 	if imageRef != "" && ctx.Err() == nil {
+		imageStats.outcome = "invalid_destination"
 		if asset, err := page.Parse(imageRef); err == nil && fetcher.normalize(asset) == nil {
-			if imageBody, _, err := readResource(ctx, client, asset, maxImage, "image/jpeg", "image/png"); err == nil {
+			if imageBody, _, err := readResource(ctx, client, asset, maxImage, &imageStats, "image/jpeg", "image/png"); err == nil {
 				preview.JPEG = reencode(ctx, imageBody)
+				if len(preview.JPEG) == 0 {
+					imageStats.outcome = "image_rejected"
+				}
 			}
 		}
 	}
@@ -129,12 +142,22 @@ func (fetcher *Fetcher) Fetch(ctx context.Context, raw string) (Preview, error) 
 	if len(preview.JPEG) != 0 {
 		fetcher.image.Add(1)
 	}
+	if preview.Name == "" && preview.Price == "" && len(preview.JPEG) == 0 {
+		pageStats.outcome = "no_details"
+	}
 	return preview, nil
 }
 
-func readResource(ctx context.Context, client *http.Client, target *url.URL, limit int64, mediaTypes ...string) ([]byte, *url.URL, error) {
+type resourceStats struct {
+	status  int
+	bytes   int64
+	outcome string
+}
+
+func readResource(ctx context.Context, client *http.Client, target *url.URL, limit int64, stats *resourceStats, mediaTypes ...string) ([]byte, *url.URL, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
+		stats.outcome = "invalid_destination"
 		return nil, nil, ErrDestination
 	}
 	request.Header.Set("Accept", strings.Join(mediaTypes, ", "))
@@ -145,11 +168,15 @@ func readResource(ctx context.Context, client *http.Client, target *url.URL, lim
 	response, err := client.Do(request)
 	if err != nil {
 		if errors.Is(err, ErrDestination) {
+			stats.outcome = "invalid_destination"
 			return nil, nil, ErrDestination
 		}
+		stats.outcome = "request_failed"
 		return nil, nil, ErrUnavailable
 	}
 	defer response.Body.Close()
+	stats.status = response.StatusCode
+	stats.outcome = "response_rejected"
 	contentType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	matched := false
 	for _, mediaType := range mediaTypes {
@@ -159,6 +186,7 @@ func readResource(ctx context.Context, client *http.Client, target *url.URL, lim
 		return nil, nil, ErrUnavailable
 	}
 	wire := &io.LimitedReader{R: response.Body, N: limit + 1}
+	defer func() { stats.bytes = limit + 1 - wire.N }()
 	var reader io.Reader = wire
 	switch strings.ToLower(strings.Join(response.Header.Values("Content-Encoding"), ",")) {
 	case "", "identity":
@@ -182,6 +210,7 @@ func readResource(ctx context.Context, client *http.Client, target *url.URL, lim
 	if strings.HasPrefix(contentType, "image/") && http.DetectContentType(body) != contentType {
 		return nil, nil, ErrUnavailable
 	}
+	stats.outcome = "read"
 	return body, response.Request.URL, nil
 }
 

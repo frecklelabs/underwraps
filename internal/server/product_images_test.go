@@ -67,16 +67,18 @@ func TestProductImageBrowserLifecycle(t *testing.T) {
 		return previewReply(http.StatusOK, string(response)), nil
 	})
 	const productURL = "https://shop.example.invalid/item"
+	const storedURL = productURL + "?variant=blue%20dark&variant=red&cp=custom#details"
+	const pastedURL = productURL + "?variant=blue%20dark&%75tm_source=ad&gClid=ad&variant=red&cp=custom#details"
 	var preview previewFields
 	if err := json.Unmarshal(fixture.http(t, owner, csrf, "product_preview", previewInput{List: listID, URL: productURL}, 200), &preview); err != nil || preview.ImageToken == "" {
 		t.Fatal("image preview missing")
 	}
-	request := data.Request{Name: "Gift", Link: productURL, Quantity: 1}
+	request := data.Request{Name: "Gift", Link: pastedURL, Quantity: 1}
 	args := map[string]any{"list": listID, "request": request, "image_token": preview.ImageToken}
 	fixture.http(t, viewer, viewerCSRF, "add_request", args, 404)
 	fixture.http(t, owner, "wrong", "add_request", args, 403)
 	wrongLink := request
-	wrongLink.Link += "/different"
+	wrongLink.Link = productURL + "/different"
 	args["request"] = wrongLink
 	fixture.http(t, owner, csrf, "add_request", args, 409)
 	args["request"] = request
@@ -116,6 +118,10 @@ func TestProductImageBrowserLifecycle(t *testing.T) {
 	if !bytes.Contains(detail, []byte(`"product_images":{"`+item.ID+`":true}`)) {
 		t.Fatal("browser projection missing visible image")
 	}
+	encodedLink, _ := json.Marshal(storedURL)
+	if !bytes.Contains(detail, encodedLink) {
+		t.Fatal("stored browser link did not preserve functional parameters")
+	}
 	fixture.http(t, owner, csrf, "set_sharing", map[string]any{"list": listID, "access": []any{}}, 200)
 	get(viewer, path, "same-origin", 404)
 	get(owner, "/product-images/999/"+item.ID, "same-origin", 404)
@@ -125,6 +131,19 @@ func TestProductImageBrowserLifecycle(t *testing.T) {
 	get(owner, path, "same-origin", 200)
 	fixture.http(t, owner, csrf, "update_request", map[string]any{"list": listID, "item": item.ID, "request": wrongLink}, 200)
 	get(owner, path, "same-origin", 404)
+}
+
+func TestCleanProductLink(t *testing.T) {
+	const base = "https://shop.example.invalid/item"
+	for raw, want := range map[string]string{
+		base + "?UTM_SOURCE=ad&gad_source=6&fbclid=ad#details": base + "#details",
+		base + "?variant=x%2Fy&cp=custom&variant=red#details":  base + "?variant=x%2Fy&cp=custom&variant=red#details",
+		base + "?variant=x+y&%fg=1&ttclid=ad&style=7":          base + "?variant=x+y&%fg=1&style=7",
+	} {
+		if got := cleanProductLink(raw); got != want {
+			t.Errorf("cleanProductLink(%q) = %q, want %q", raw, got, want)
+		}
+	}
 }
 
 func TestPendingProductImageBounds(t *testing.T) {

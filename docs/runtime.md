@@ -89,7 +89,10 @@ within a 128 KiB per-image limit. It holds at most 16 pending images in memory;
 a one-use token expires after ten minutes or restart and binds the owner, list
 and normalized link. An image is attached only on explicit save with the image
 option selected. At capacity (256 stored images), save without an image still
-works. Authenticated same-origin image requests recheck list access and serve
+works. With previews enabled, browser adds remove common advertising identifiers
+from the saved product link, preserving other query parameters (such as variant
+selection) and the fragment. Existing links are not rewritten. Authenticated
+same-origin image requests recheck list access and serve
 only non-deleted requested items with an unchanged product link and no manual
 image override. Images never enter MCP responses or surprise records. Keep
 deployment activation separate from this code.
@@ -98,7 +101,10 @@ The separately packaged `cmd/product-preview` fetcher binds to loopback by
 default and accepts `POST /preview` with a JSON `url` field. The fetcher uses
 a single eight-second budget and two slots, returns plain-text fields and
 an optional re-encoded JPEG, and counts admitted attempts and fields found
-without storing URLs or payloads.
+without storing URLs or payloads. For each admitted fetch it logs only the
+validated original host, HTTP status codes, wire-body byte counts, fixed outcomes,
+and whether each preview field was found. It does not log full URLs, redirect or
+image destinations, upstream errors, field values, or caller details.
 Non-loopback serving requires separate caller authentication, owner authorization
 and quotas, independent network-level destination restrictions, and private
 configuration for deployment-specific blocked prefixes and denied host suffixes.
