@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	maxURL   = 4096
-	maxHTML  = 1 << 20
-	maxImage = 2 << 20
+	maxURL        = 4096
+	maxHTML       = 1 << 20
+	maxAmazonHTML = 2 << 20
+	maxImage      = 2 << 20
 )
 
 var (
@@ -185,7 +186,8 @@ func readResource(ctx context.Context, client *http.Client, target *url.URL, lim
 	}
 	request.Header.Set("Accept", strings.Join(mediaTypes, ", "))
 	request.Header.Set("User-Agent", "UnderWraps-ProductPreview/1")
-	if len(mediaTypes) == 1 && mediaTypes[0] == "text/html" {
+	htmlRequest := len(mediaTypes) == 1 && mediaTypes[0] == "text/html"
+	if htmlRequest {
 		request.Header.Set("Accept-Encoding", "gzip")
 	}
 	response, err := client.Do(request)
@@ -201,6 +203,9 @@ func readResource(ctx context.Context, client *http.Client, target *url.URL, lim
 	stats.status = response.StatusCode
 	stats.outcome = "response_rejected"
 	contentType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if htmlRequest && contentType == "text/html" && amazonProductPage(response.Request.URL) {
+		limit = maxAmazonHTML
+	}
 	matched := false
 	for _, mediaType := range mediaTypes {
 		matched = matched || contentType == mediaType

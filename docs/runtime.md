@@ -100,6 +100,13 @@ only non-deleted requested items with an unchanged product link and no manual
 image override. Images never enter MCP responses or surprise records. Keep
 deployment activation separate from this code.
 
+The fetcher prefers structured product and social metadata. On final US Amazon
+product URLs it can fill missing fields from the product title, main price and
+main image on ordinary pages. Only these product URLs get a 2 MiB HTML cap
+(both transferred and decoded); other HTML stays capped at 1 MiB. Image
+handling is unchanged. A page with no usable product details still falls back
+to manual entry; the fetcher does not get around robot checks.
+
 In the owner’s new-item form, an upload can replace the product preview or
 supply an image on a manual add. The app accepts up to 1 MiB of JPEG or PNG
 bytes, verifies the actual image type and dimensions (at most 4096 per axis
