@@ -56,13 +56,17 @@ export async function setViewer(page, name) {
 }
 
 export async function saveViewer(sharing, access) {
+  await saveAccess(sharing, access, "viewer");
+}
+
+export async function saveAccess(sharing, access, role) {
   await expect(sharing).toBeVisible();
-  await access.selectOption("viewer");
+  await access.selectOption(role);
   const save = sharing.getByRole("button", { name: "Save sharing", exact: true });
   const previousSave = await save.elementHandle();
   await save.click();
   await sharing.page().waitForFunction((button) => !button.isConnected, previousSave, { timeout: 5000 });
-  await expect(access).toHaveValue("viewer");
+  await expect(access).toHaveValue(role);
 }
 
 export async function assertArchivedOwner(page, listName) {

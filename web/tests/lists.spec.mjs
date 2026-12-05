@@ -74,7 +74,7 @@ async function login(page, name) {
     page.getByRole("heading", { name: "Wish lists", exact: true }),
   ).toBeVisible();
 }
-test("Staging list profile shares with the intended viewer when names collide", async ({ browser }) => {
+test("Staging list profile checks viewer and manager access when names collide", async ({ browser }) => {
   const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true });
   const viewerContext = await browser.newContext({ ignoreHTTPSErrors: true });
   const otherContext = await browser.newContext({ ignoreHTTPSErrors: true });
@@ -120,6 +120,7 @@ test("Staging list profile shares with the intended viewer when names collide", 
     await other.reload();
     await expect(other.getByRole("heading", { name: "Wish lists", exact: true })).toBeVisible();
     await expect(other.getByText("Smoke 0123456789abcdef0123456789abcdef", { exact: true })).toHaveCount(0);
+    await expect(other.getByText("Sharing smoke 0123456789abcdef0123456789abcdef", { exact: true })).toHaveCount(0);
   } finally {
     await ownerContext.close();
     await viewerContext.close();
