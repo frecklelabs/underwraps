@@ -62,12 +62,28 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fetcher, err := productpreview.New(nil, nil)
+	fixtures, err := fixtureMode(os.Getenv(previewFixtureEnv), os.Getenv(previewEnvironmentEnv))
 	if err != nil {
-		log.Fatal("preview initialization failed")
+		log.Fatal(err)
+	}
+	type previewFetch func(context.Context, string) (productpreview.Preview, error)
+	var fetchPage, fetchImage previewFetch
+	if fixtures {
+		fetcher, closeFetcher, err := productpreview.NewFixtureFetcher()
+		if err != nil {
+			log.Fatal("preview fixture initialization failed")
+		}
+		defer closeFetcher()
+		fetchPage, fetchImage = fetcher.Fetch, fetcher.FetchImage
+	} else {
+		fetcher, err := productpreview.New(nil, nil)
+		if err != nil {
+			log.Fatal("preview initialization failed")
+		}
+		fetchPage, fetchImage = fetcher.Fetch, fetcher.FetchImage
 	}
 	server := &http.Server{
-		Addr: listen, Handler: previewHandler(host, token, fetcher.Fetch, fetcher.FetchImage),
+		Addr: listen, Handler: previewHandler(host, token, fetchPage, fetchImage),
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 3 * time.Second,
 		WriteTimeout: 15 * time.Second, MaxHeaderBytes: 4096,
 		ErrorLog: log.New(io.Discard, "", 0),
