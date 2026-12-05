@@ -8,6 +8,7 @@ import {
   assertArchivedOwner, assertOwnerSecrecy, coordinateAsViewer, createList,
   expandItem, moveUp, selected, setViewer,
 } from "./smoke-lists.mjs";
+import { listChecks, runListChecks } from "./staging-profile.mjs";
 const exec = promisify(execFile);
 let fixture, url, fixtureDir;
 test.beforeEach(async ({}, info) => {
@@ -73,6 +74,30 @@ async function login(page, name) {
     page.getByRole("heading", { name: "Wish lists", exact: true }),
   ).toBeVisible();
 }
+test("Staging list profile runs with the local synthetic cast", async ({ browser }) => {
+  const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const viewerContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const owner = await ownerContext.newPage();
+    const viewer = await viewerContext.newPage();
+    await login(owner, "Owner");
+    await login(viewer, "Second");
+    const passed = [];
+    const result = await runListChecks({
+      owner, viewer, viewerName: "Second", runId: "0123456789abcdef0123456789abcdef",
+      check: async (name, run) => {
+        const value = await run();
+        passed.push(name);
+        return value;
+      },
+    });
+    expect(passed).toEqual(listChecks);
+    expect(new URL(viewer.url()).searchParams.get("list")).toBe(result.list);
+  } finally {
+    await ownerContext.close();
+    await viewerContext.close();
+  }
+});
 async function add(page, name, price = "$12", quantity = 1) {
   await page.getByRole("button", { name: "Add item", exact: true }).click();
   const form = page.getByRole("form", { name: "Item details" });

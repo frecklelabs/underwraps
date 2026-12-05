@@ -1,0 +1,58 @@
+import { expect } from "@playwright/test";
+import {
+  assertOwnerSecrecy, coordinateAsViewer, createList, moveUp, selected, setViewer,
+} from "./smoke-lists.mjs";
+
+export const listChecks = Object.freeze([
+  "list_create", "list_order", "list_share", "viewer_coordination", "browser_owner_secrecy",
+]);
+
+export async function runListChecks({ owner, viewer, viewerName, runId, check }) {
+  if (!/^[a-f0-9]{32}$/.test(runId)) throw new Error("invalid smoke run ID");
+  const name = `Smoke ${runId}`;
+  const first = "Top smoke wish";
+  const second = "Lower smoke wish";
+  const surprise = `Hidden smoke gift ${runId}`;
+  const date = new Date();
+  date.setUTCDate(date.getUTCDate() + 2);
+  const open = async (page) => {
+    await page.getByRole("link").filter({ has: page.getByText(name, { exact: true }) }).click();
+    await expect(selected(page).getByRole("heading", { name, exact: true })).toBeVisible();
+  };
+
+  const list = await check("list_create", async () => {
+    await createList(owner, name, date.toISOString().slice(0, 10));
+    await open(owner);
+    const listId = new URL(owner.url()).searchParams.get("list");
+    expect(listId).toMatch(/^[1-9][0-9]{0,18}$/);
+    return listId;
+  });
+  await check("list_order", async () => {
+    for (const wish of [second, first]) {
+      await owner.getByRole("button", { name: "Add item", exact: true }).click();
+      const manual = owner.getByRole("dialog", { name: "Add item from a link" })
+        .getByRole("button", { name: "Add manually", exact: true });
+      if (await manual.isVisible()) await manual.click();
+      const form = owner.getByRole("form", { name: "Item details" });
+      await form.getByLabel("Name", { exact: true }).fill(wish);
+      await form.getByRole("button", { name: "Save item", exact: true }).click();
+      await expect(form).toHaveCount(0);
+    }
+    await moveUp(owner, first);
+    await owner.reload();
+    await assertOwnerSecrecy(owner, name, [first, second], surprise);
+  });
+  await check("list_share", async () => {
+    await owner.getByText("Sharing", { exact: true }).click();
+    await setViewer(owner, viewerName);
+    await viewer.reload();
+    await open(viewer);
+    await expect(selected(viewer).locator(".order-handle")).toHaveCount(0);
+  });
+  await check("viewer_coordination", () => coordinateAsViewer(viewer, first, surprise));
+  await check("browser_owner_secrecy", async () => {
+    await owner.reload();
+    await assertOwnerSecrecy(owner, name, [first, second], surprise);
+  });
+  return { list, first, surprise };
+}
