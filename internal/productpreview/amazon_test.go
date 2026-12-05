@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"log"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -25,6 +26,7 @@ const amazonFixtureHTML = `<span id="productTitle"> Desk &amp; <b>Reading</b> La
 func TestAmazonExtraction(t *testing.T) {
 	for _, test := range []struct {
 		label, location, body, name, price, currency, image string
+		robotCheck                                          bool
 	}{
 		{label: "ordinary", body: amazonFixtureHTML, name: "Desk & Reading Lamp", price: "1299.95", currency: "USD", image: "/main.png?strip=3"},
 		{label: "src fallback", location: "https://amazon.com/gp/product/B000000001", body: `<span id="productTitle">Lamp</span><img id="landingImage" data-old-hires=" " src="/main.png">`, name: "Lamp", image: "/main.png"},
@@ -34,7 +36,7 @@ func TestAmazonExtraction(t *testing.T) {
 		{label: "ambiguous price", body: strings.Replace(amazonFixtureHTML, `</div>`, `<span class="a-price"><span class="a-offscreen">$10.00</span></span></div>`, 1), name: "Desk & Reading Lamp", image: "/main.png?strip=3"},
 		{label: "incomplete markup", body: `<span id="productTitle"`},
 		{label: "inert markup", body: `<template>` + amazonFixtureHTML + `</template>`},
-		{label: "robot check", body: `<meta property="og:title" content="Robot Check"><form action="/errors/validateCaptcha"><input id="captchacharacters"></form>` + amazonFixtureHTML},
+		{label: "robot check", robotCheck: true, body: `<meta property="og:title" content="Robot Check"><form action="/errors/validateCaptcha"><input id="captchacharacters"></form>` + amazonFixtureHTML},
 		{label: "interstitial", body: `<title>Continue shopping</title><a href="/dp/B000000001">Continue</a>`},
 		{label: "not a product path", location: "https://www.amazon.com/s", body: amazonFixtureHTML},
 		{label: "not the US host", location: "https://www.amazon.ca" + amazonFixturePath, body: amazonFixtureHTML},
@@ -49,11 +51,48 @@ func TestAmazonExtraction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			preview, imageRef := extract([]byte(test.body), page)
-			if preview.Name != test.name || preview.Price != test.price || preview.Currency != test.currency || imageRef != test.image {
+			preview, imageRef, robotCheck := extract([]byte(test.body), page)
+			if preview.Name != test.name || preview.Price != test.price || preview.Currency != test.currency || imageRef != test.image || robotCheck != test.robotCheck {
 				t.Fatalf("preview = %+v, image reference = %q", preview, imageRef)
 			}
 		})
+	}
+}
+
+func TestAmazonChallengeDiagnostics(t *testing.T) {
+	var diagnostics bytes.Buffer
+	originalLog := log.Writer()
+	log.SetOutput(&diagnostics)
+	t.Cleanup(func() { log.SetOutput(originalLog) })
+	fetcher := fixtureFetcher(t, func(writer http.ResponseWriter, request *http.Request) {
+		if request.Host == "a.co" && request.URL.Path == "/redirect" {
+			http.Redirect(writer, request, "http://www.amazon.com/errors/fixture?strip=1", http.StatusFound)
+			return
+		}
+		writer.Header().Set("Content-Type", "text/html")
+		if request.URL.Path == "/plain" {
+			fmt.Fprint(writer, `<title>Robot Check</title>`)
+			return
+		}
+		fmt.Fprint(writer, `<meta property="og:image" content="/private.png"><form action="/errors/validateCaptcha"><input name="captchacharacters"></form>`)
+	}, "a.co.", "www.amazon.com.")
+	for _, test := range []struct {
+		path, outcome, host string
+		redirects           int
+	}{
+		{"/redirect", "robot_check", "www.amazon.com", 1},
+		{"/short", "robot_check", "a.co", 0},
+		{"/plain", "no_details", "a.co", 0},
+	} {
+		diagnostics.Reset()
+		preview, err := fetcher.Fetch(t.Context(), "http://a.co"+test.path)
+		logged := diagnostics.String()
+		if err != nil || preview.Name != "" || len(preview.JPEG) != 0 ||
+			!strings.Contains(logged, "outcome="+test.outcome+" ") ||
+			!strings.Contains(logged, fmt.Sprintf("final_host=%q redirects=%d", test.host, test.redirects)) ||
+			strings.Contains(logged, "private.png") || strings.Contains(logged, "strip=") || strings.Contains(logged, "validateCaptcha") {
+			t.Fatalf("unexpected preview or diagnostics for %s", test.path)
+		}
 	}
 }
 

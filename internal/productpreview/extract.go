@@ -16,7 +16,14 @@ import (
 var decimal = regexp.MustCompile(`^[0-9]{1,12}(\.[0-9]{1,4})?$`)
 var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
 
-func extract(body []byte, page *url.URL) (Preview, string) {
+func extract(body []byte, page *url.URL) (Preview, string, bool) {
+	var amazonDoc *html.Node
+	if amazonHost(page) {
+		amazonDoc, _ = html.Parse(bytes.NewReader(body))
+		if amazonDoc != nil && amazonRobotCheck(amazonDoc) {
+			return Preview{}, "", true
+		}
+	}
 	tokens := html.NewTokenizer(bytes.NewReader(body))
 	meta := make(map[string]string)
 	conflicting := make(map[string]bool)
@@ -117,10 +124,10 @@ func extract(body []byte, page *url.URL) (Preview, string) {
 			preview.Price, preview.Currency = pricePair(meta["og:price:amount"], meta["og:price:currency"])
 		}
 	}
-	if amazonProductPage(page) {
-		return fillAmazonProduct(body, preview, imageRef)
+	if amazonDoc != nil && amazonProductPage(page) {
+		preview, imageRef = fillAmazonProduct(amazonDoc, preview, imageRef)
 	}
-	return preview, imageRef
+	return preview, imageRef, false
 }
 
 func matchingVariant(value any, page *url.URL) map[string]any {

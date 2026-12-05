@@ -3,12 +3,14 @@ package productpreview
 import (
 	"compress/gzip"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"log"
 	"mime"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -29,6 +31,7 @@ var (
 	ErrDestination = errors.New("product destination not permitted")
 	ErrUnavailable = errors.New("product preview unavailable")
 	ErrBusy        = errors.New("product preview busy")
+	errDial        = errors.New("product connection failed")
 )
 
 type Preview struct {
@@ -123,24 +126,33 @@ func (fetcher *Fetcher) fetch(ctx context.Context, raw string, imageOnly bool) (
 	var preview Preview
 	if imageOnly {
 		preview.JPEG, err = readImage(ctx, client, target, &imageStats)
-		log.Printf("product_image host=%q status=%d bytes=%d outcome=%s", target.Hostname(), imageStats.status, imageStats.bytes, imageStats.outcome)
+		log.Printf("product_image host=%q status=%d bytes=%d outcome=%s reason=%s",
+			target.Hostname(), imageStats.status, imageStats.bytes, imageStats.outcome, imageStats.reason)
 		return preview, err
 	}
 	fetcher.attempts.Add(1)
 	defer func() {
-		log.Printf("product_preview host=%q status=%d bytes=%d outcome=%s name=%t price=%t image=%t image_status=%d image_bytes=%d image_outcome=%s",
+		log.Printf("product_preview host=%q status=%d bytes=%d outcome=%s name=%t price=%t image=%t image_status=%d image_bytes=%d image_outcome=%s final_host=%q redirects=%d reason=%s image_reason=%s",
 			target.Hostname(), pageStats.status, pageStats.bytes, pageStats.outcome, preview.Name != "", preview.Price != "", len(preview.JPEG) != 0,
-			imageStats.status, imageStats.bytes, imageStats.outcome)
+			imageStats.status, imageStats.bytes, imageStats.outcome, pageStats.finalHost, pageStats.redirects, pageStats.reason, imageStats.reason)
 	}()
 	imageStats.outcome = "not_requested"
+	imageStats.reason = "none"
 	body, page, err := readResource(ctx, client, target, maxHTML, &pageStats, "text/html")
 	if err != nil {
 		return Preview{}, err
 	}
-	preview, imageRef := extract(body, page)
-	if imageRef != "" && ctx.Err() == nil {
+	preview, imageRef, robotCheck := extract(body, page)
+	if robotCheck {
+		pageStats.outcome = "robot_check"
+		return Preview{}, nil
+	}
+	if imageRef != "" {
 		imageStats.outcome = "invalid_destination"
-		if asset, err := page.Parse(imageRef); err == nil && fetcher.normalize(asset) == nil {
+		if ctx.Err() != nil {
+			imageStats.outcome = "not_requested"
+			imageStats.reason = requestFailure(ctx.Err(), false)
+		} else if asset, err := page.Parse(imageRef); err == nil && fetcher.normalize(asset) == nil {
 			preview.JPEG, _ = readImage(ctx, client, asset, &imageStats)
 		}
 	}
@@ -167,18 +179,40 @@ func readImage(ctx context.Context, client *http.Client, asset *url.URL, stats *
 	clean := imagecopy.JPEG(ctx, body)
 	if len(clean) == 0 {
 		stats.outcome = "image_rejected"
+		stats.reason = "decode"
+		if ctx.Err() != nil {
+			stats.reason = requestFailure(ctx.Err(), false)
+		}
 		return nil, ErrUnavailable
 	}
 	return clean, nil
 }
 
 type resourceStats struct {
-	status  int
-	bytes   int64
-	outcome string
+	status, redirects          int
+	bytes                      int64
+	outcome, finalHost, reason string
+}
+
+func requestFailure(err error, tlsFailed bool) string {
+	var networkError net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &networkError) && networkError.Timeout():
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case tlsFailed:
+		return "tls"
+	case errors.Is(err, errDial):
+		return "dial"
+	default:
+		return "transport"
+	}
 }
 
 func readResource(ctx context.Context, client *http.Client, target *url.URL, limit int64, stats *resourceStats, mediaTypes ...string) ([]byte, *url.URL, error) {
+	stats.reason = "none"
+	stats.finalHost = target.Hostname()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		stats.outcome = "invalid_destination"
@@ -190,13 +224,27 @@ func readResource(ctx context.Context, client *http.Client, target *url.URL, lim
 	if htmlRequest {
 		request.Header.Set("Accept-Encoding", "gzip")
 	}
-	response, err := client.Do(request)
+	var tlsFailed atomic.Bool
+	request = request.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) { tlsFailed.Store(err != nil) },
+	}))
+	resourceClient := *client
+	resourceClient.CheckRedirect = func(next *http.Request, prior []*http.Request) error {
+		if err := client.CheckRedirect(next, prior); err != nil {
+			return err
+		}
+		stats.finalHost = next.URL.Hostname()
+		stats.redirects++
+		return nil
+	}
+	response, err := resourceClient.Do(request)
 	if err != nil {
 		if errors.Is(err, ErrDestination) {
 			stats.outcome = "invalid_destination"
 			return nil, nil, ErrDestination
 		}
 		stats.outcome = "request_failed"
+		stats.reason = requestFailure(err, tlsFailed.Load())
 		return nil, nil, ErrUnavailable
 	}
 	defer response.Body.Close()
@@ -210,7 +258,15 @@ func readResource(ctx context.Context, client *http.Client, target *url.URL, lim
 	for _, mediaType := range mediaTypes {
 		matched = matched || contentType == mediaType
 	}
-	if response.StatusCode != http.StatusOK || !matched || response.ContentLength > limit {
+	switch {
+	case response.StatusCode != http.StatusOK:
+		stats.reason = "status"
+		return nil, nil, ErrUnavailable
+	case !matched:
+		stats.reason = "type"
+		return nil, nil, ErrUnavailable
+	case response.ContentLength > limit:
+		stats.reason = "size"
 		return nil, nil, ErrUnavailable
 	}
 	wire := &io.LimitedReader{R: response.Body, N: limit + 1}
@@ -220,26 +276,41 @@ func readResource(ctx context.Context, client *http.Client, target *url.URL, lim
 	case "", "identity":
 	case "gzip":
 		if contentType != "text/html" {
+			stats.reason = "encoding"
 			return nil, nil, ErrUnavailable
 		}
 		decoded, err := gzip.NewReader(wire)
 		if err != nil {
+			stats.reason = bodyFailure(err, wire.N == 0)
 			return nil, nil, ErrUnavailable
 		}
 		defer decoded.Close()
 		reader = decoded
 	default:
+		stats.reason = "encoding"
 		return nil, nil, ErrUnavailable
 	}
 	body, err := io.ReadAll(io.LimitReader(reader, limit+1))
 	if err != nil || wire.N == 0 || int64(len(body)) > limit {
+		stats.reason = bodyFailure(err, wire.N == 0 || int64(len(body)) > limit)
 		return nil, nil, ErrUnavailable
 	}
 	if strings.HasPrefix(contentType, "image/") && http.DetectContentType(body) != contentType {
+		stats.reason = "type"
 		return nil, nil, ErrUnavailable
 	}
 	stats.outcome = "read"
 	return body, response.Request.URL, nil
+}
+
+func bodyFailure(err error, oversized bool) string {
+	if oversized {
+		return "size"
+	}
+	if reason := requestFailure(err, false); reason != "transport" {
+		return reason
+	}
+	return "read"
 }
 
 func (fetcher *Fetcher) normalize(target *url.URL) error {
@@ -321,12 +392,16 @@ func (fetcher *Fetcher) dialPublic(ctx context.Context, network, destination str
 	}
 	addresses, err := fetcher.lookup(ctx, "ip", host+".")
 	if err != nil || len(addresses) == 0 {
-		return nil, ErrUnavailable
+		return nil, errors.Join(errDial, err)
 	}
 	for _, address := range addresses {
 		if !fetcher.allowAddress(address.Unmap()) {
 			return nil, ErrDestination
 		}
 	}
-	return fetcher.dial(ctx, network, net.JoinHostPort(addresses[0].Unmap().String(), port))
+	connection, err := fetcher.dial(ctx, network, net.JoinHostPort(addresses[0].Unmap().String(), port))
+	if err != nil {
+		return nil, errors.Join(errDial, err)
+	}
+	return connection, nil
 }

@@ -152,15 +152,18 @@ func TestPreviewGzipImportIsFetcherOnly(t *testing.T) {
 	}
 }
 
-func TestPreviewTLSFixtureImportsAreTestOnly(t *testing.T) {
-	for _, pkg := range []string{"crypto/tls", "crypto/x509"} {
+func TestPreviewTLSImportsAreIsolated(t *testing.T) {
+	for _, pkg := range []string{"crypto/tls", "crypto/x509", "net/http/httptrace"} {
 		source := []byte(`package fixture; import "` + pkg + `"`)
-		if err := inspect("internal/productpreview/fetch_test.go", source); err != nil {
-			t.Fatal(err)
+		if err := inspect("internal/productpreview/fetch_test.go", source); (err == nil) != (pkg != "net/http/httptrace") {
+			t.Errorf("unexpected fixture import verdict for %s: %v", pkg, err)
 		}
-		for _, path := range []string{"internal/productpreview/fetch.go", "internal/server/fetch_test.go"} {
+		if err := inspect("internal/productpreview/fetch.go", source); (err == nil) != (pkg != "crypto/x509") {
+			t.Errorf("unexpected fetcher import verdict for %s: %v", pkg, err)
+		}
+		for _, path := range []string{"internal/productpreview/other.go", "internal/server/fetch.go", "internal/server/fetch_test.go"} {
 			if err := inspect(path, source); err == nil {
-				t.Errorf("%s: allowed fixture-only import %s", path, pkg)
+				t.Errorf("%s: allowed fetcher import %s", path, pkg)
 			}
 		}
 	}

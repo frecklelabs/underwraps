@@ -1,7 +1,6 @@
 package productpreview
 
 import (
-	"bytes"
 	"net/url"
 	"regexp"
 	"strings"
@@ -13,22 +12,32 @@ var amazonProductPath = regexp.MustCompile(`^/(?:(?:[^/]+/)?dp|gp/product)/[A-Z0
 var amazonUSD = regexp.MustCompile(`^\$(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)\.[0-9]{2}$`)
 
 func amazonProductPage(page *url.URL) bool {
-	return page != nil && (page.Hostname() == "www.amazon.com" || page.Hostname() == "amazon.com") &&
+	return amazonHost(page) && page.Hostname() != "a.co" &&
 		amazonProductPath.MatchString(page.EscapedPath())
 }
 
-func fillAmazonProduct(body []byte, preview Preview, imageRef string) (Preview, string) {
-	doc, err := html.Parse(bytes.NewReader(body))
-	if err != nil {
-		return preview, imageRef
+func amazonHost(page *url.URL) bool {
+	return page != nil && (page.Hostname() == "www.amazon.com" || page.Hostname() == "amazon.com" || page.Hostname() == "a.co")
+}
+
+func amazonRobotCheck(doc *html.Node) bool {
+	for node := range amazonElements(doc) {
+		if amazonAttr(node, "id") == "captchacharacters" || node.Data == "input" && amazonAttr(node, "name") == "captchacharacters" {
+			return true
+		}
+		if node.Data == "form" && amazonAttr(node, "action") == "/errors/validateCaptcha" {
+			return true
+		}
 	}
+	return false
+}
+
+func fillAmazonProduct(doc *html.Node, preview Preview, imageRef string) (Preview, string) {
 	var title, image *html.Node
 	var price string
 	var conflictingPrice, duplicateTitle, duplicateImage bool
 	for node := range amazonElements(doc) {
 		switch amazonAttr(node, "id") {
-		case "captchacharacters":
-			return Preview{}, ""
 		case "productTitle":
 			duplicateTitle = duplicateTitle || title != nil
 			title = node
@@ -37,9 +46,6 @@ func fillAmazonProduct(body []byte, preview Preview, imageRef string) (Preview, 
 				duplicateImage = duplicateImage || image != nil
 				image = node
 			}
-		}
-		if node.Data == "form" && amazonAttr(node, "action") == "/errors/validateCaptcha" {
-			return Preview{}, ""
 		}
 		if preview.Price != "" || !amazonClass(node, "a-offscreen") {
 			continue

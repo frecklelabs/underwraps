@@ -127,9 +127,13 @@ default and accepts `POST /preview` with a JSON `url` field. The fetcher uses
 a single eight-second budget and two slots, returns plain-text fields and
 an optional re-encoded JPEG, and counts admitted attempts and fields found
 without storing URLs or payloads. For each admitted fetch it logs only the
-validated original host, HTTP status codes, wire-body byte counts, fixed outcomes,
-and whether each preview field was found. It does not log full URLs, redirect or
-image destinations, upstream errors, field values, or caller details.
+validated original hostname and (for product pages) last attempted hostname and admitted redirect count,
+HTTP status codes, wire-body byte counts, fixed outcomes and failure reasons,
+and whether each preview field was found. Recognized Amazon challenge forms
+are labeled `robot_check` and produce no details or image fetch. The logs do
+not include derived image destinations, paths, queries, fragments, upstream
+error text, field values, or caller details. A redirect count does not prove
+the final connection succeeded.
 Non-loopback serving requires separate caller authentication, owner authorization
 and quotas, independent network-level destination restrictions, and private
 configuration for deployment-specific blocked prefixes and denied host suffixes.
