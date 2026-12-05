@@ -69,13 +69,85 @@ func TestPreviewFixture(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(diagnostics.String()), "\n")
 	if len(lines) != 2 || !strings.Contains(lines[0], `product_preview host="shop.example" status=200 bytes=`) ||
 		!strings.Contains(lines[0], "outcome=read name=true price=true image=true image_status=200") ||
-		!strings.Contains(lines[1], `product_preview host="shop.example" status=404 bytes=0 outcome=response_rejected name=false price=false image=false`) {
+		!strings.Contains(lines[0], `final_host="cdn.example" redirects=1 reason=none image_reason=none`) ||
+		!strings.Contains(lines[1], `product_preview host="shop.example" status=404 bytes=0 outcome=response_rejected name=false price=false image=false`) ||
+		!strings.Contains(lines[1], `final_host="shop.example" redirects=0 reason=status`) {
 		t.Fatal("missing safe preview diagnostics")
 	}
-	for _, private := range []string{"cdn.example", "/start", "catalog", "photo.png", "private-missing", "strip=", "tracker", "secret", "fragment", "Desk Lamp", "29.90", "fixture=drop"} {
+	for _, private := range []string{"/start", "catalog", "photo.png", "private-missing", "strip=", "tracker", "secret", "fragment", "Desk Lamp", "29.90", "fixture=drop"} {
 		if strings.Contains(diagnostics.String(), private) {
 			t.Fatal("preview diagnostics included private request or response data")
 		}
+	}
+}
+
+func TestImageFailureDiagnostics(t *testing.T) {
+	var diagnostics bytes.Buffer
+	originalLog := log.Writer()
+	log.SetOutput(&diagnostics)
+	t.Cleanup(func() { log.SetOutput(originalLog) })
+	for _, test := range []struct {
+		name, outcome, reason string
+		failure               error
+	}{
+		{"dial", "request_failed", "dial", errors.New("private dial text")},
+		{"timeout", "request_failed", "timeout", context.DeadlineExceeded},
+		{"tls", "request_failed", "tls", nil},
+		{"status", "response_rejected", "status", nil},
+		{"type", "response_rejected", "type", nil},
+		{"size", "response_rejected", "size", nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			diagnostics.Reset()
+			fetcher := fixtureFetcher(t, func(writer http.ResponseWriter, request *http.Request) {
+				if request.URL.Path == "/item" {
+					writer.Header().Set("Content-Type", "text/html")
+					scheme := "http"
+					if test.name == "tls" {
+						scheme = "https"
+					}
+					fmt.Fprintf(writer, `<meta property="og:title" content="Fixture"><meta property="og:image" content="%s://cdn.example/private.png?strip=1">`, scheme)
+					return
+				}
+				switch test.name {
+				case "type":
+					writer.Header().Set("Content-Type", "text/html")
+					fmt.Fprint(writer, "not an image")
+				case "size":
+					writer.Header().Set("Content-Type", "image/png")
+					writer.Header().Set("Content-Length", "2097153")
+					writer.WriteHeader(http.StatusOK)
+				default:
+					http.NotFound(writer, request)
+				}
+			})
+			lookup := fetcher.lookup
+			fetcher.lookup = func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+				if host == "cdn.example." && test.failure != nil {
+					return nil, test.failure
+				}
+				return lookup(ctx, network, host)
+			}
+			if test.name == "tls" {
+				dial := fetcher.dial
+				fetcher.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+					if address == net.JoinHostPort(fixtureIP.String(), "443") {
+						address = net.JoinHostPort(fixtureIP.String(), "80")
+					}
+					return dial(ctx, network, address)
+				}
+			}
+			preview, err := fetcher.Fetch(t.Context(), "http://shop.example/item")
+			if err != nil || preview.Name != "Fixture" || len(preview.JPEG) != 0 {
+				t.Fatalf("did not preserve partial preview: %+v, %v", preview, err)
+			}
+			logged := diagnostics.String()
+			if !strings.Contains(logged, "image_outcome="+test.outcome+" ") ||
+				!strings.Contains(logged, "image_reason="+test.reason) ||
+				strings.Contains(logged, "cdn.example") || strings.Contains(logged, "private") || strings.Contains(logged, "strip=") {
+				t.Fatal("missing fixed image diagnostic or leaked details")
+			}
+		})
 	}
 }
 
@@ -194,7 +266,7 @@ func TestPinnedHTTPSIdentity(t *testing.T) {
 }
 
 func TestOpenGraphAndAmbiguousOffers(t *testing.T) {
-	preview, asset := extract([]byte(`<meta property='og:title' content='Lamp &amp; shade'>
+	preview, asset, _ := extract([]byte(`<meta property='og:title' content='Lamp &amp; shade'>
 <meta property='og:image' content='/photo.png'><meta property='product:price:amount' content='14.00'>
 <meta property='product:price:currency' content='USD'><meta property='product:price:currency' content='EUR'>
 <script type='application/ld+json'>{"@type":"Product","name":"<b>Ignore</b>","offers":[{"price":1,"priceCurrency":"USD"},{"price":2,"priceCurrency":"EUR"}]}</script>`), nil)
@@ -221,7 +293,7 @@ func TestMetadataFallbacks(t *testing.T) {
 <meta property="og:price:currency" content="USD">`, "", "", "", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			preview, asset := extract([]byte(test.body), nil)
+			preview, asset, _ := extract([]byte(test.body), nil)
 			if preview.Name != test.title || asset != test.image || preview.Price != test.price || preview.Currency != test.currency {
 				t.Fatalf("unexpected metadata: %+v, %q", preview, asset)
 			}
@@ -236,7 +308,7 @@ func TestStructuredOfferPrice(t *testing.T) {
 		{"precise", `[{"price":999999999999.0002,"priceCurrency":"USD"},{"price":999999999999.0001,"priceCurrency":"USD"}]`, "999999999999.0001"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			preview, _ := extract([]byte(`<script type="application/ld+json">{"@graph":[{"@type":"Product","offers":`+test.offers+`}]}</script>`), nil)
+			preview, _, _ := extract([]byte(`<script type="application/ld+json">{"@graph":[{"@type":"Product","offers":`+test.offers+`}]}</script>`), nil)
 			if preview.Price != test.price || preview.Currency != "USD" {
 				t.Fatalf("unexpected offer price: %+v", preview)
 			}
@@ -258,7 +330,7 @@ func TestProductGroupVariant(t *testing.T) {
 		{"/lamp", "Lamp", "9"},
 		{"/nested", "Lamp", "9"},
 	} {
-		preview, asset := extract(body, &url.URL{Scheme: "https", Host: "shop.example", Path: test.path})
+		preview, asset, _ := extract(body, &url.URL{Scheme: "https", Host: "shop.example", Path: test.path})
 		if preview.Name != test.name || preview.Price != test.price || preview.Currency != "USD" || asset != "/lamp.png" {
 			t.Fatalf("%s: unexpected preview: %+v, %q", test.path, preview, asset)
 		}
@@ -280,7 +352,7 @@ func TestProductGroupVariantPrices(t *testing.T) {
 		{"/shoe/offer", "150"},
 		{"/shoe", "130"},
 	} {
-		preview, _ := extract(body, &url.URL{Scheme: "https", Host: "shop.example", Path: test.path})
+		preview, _, _ := extract(body, &url.URL{Scheme: "https", Host: "shop.example", Path: test.path})
 		if preview.Price != test.price || preview.Currency != "USD" {
 			t.Fatalf("%s: unexpected preview: %+v", test.path, preview)
 		}
