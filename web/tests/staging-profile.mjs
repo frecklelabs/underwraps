@@ -4,7 +4,8 @@ import {
 } from "./smoke-lists.mjs";
 
 export const listChecks = Object.freeze([
-  "list_create", "list_order", "list_share", "viewer_coordination", "browser_owner_secrecy",
+  "list_create", "list_order", "list_share", "list_share_controls", "list_share_save",
+  "list_share_viewer_access", "list_share_viewer_readonly", "viewer_coordination", "browser_owner_secrecy",
 ]);
 export const sameDayFixtures = true;
 
@@ -43,11 +44,17 @@ export async function runListChecks({ owner, viewer, viewerName, runId, fixtureD
     await assertOwnerSecrecy(owner, name, [first, second], surprise);
   });
   await check("list_share", async () => {
-    await owner.getByText("Sharing", { exact: true }).click();
-    await setViewer(owner, viewerName);
-    await viewer.reload();
-    await open(viewer);
-    await expect(selected(viewer).locator(".order-handle")).toHaveCount(0);
+    await check("list_share_controls", async () => {
+      await owner.getByText("Sharing", { exact: true }).click();
+      const sharing = owner.getByRole("region", { name: "Who can see this" });
+      await expect(sharing.getByLabel(`Access for ${viewerName}`, { exact: true })).toBeVisible();
+    });
+    await check("list_share_save", () => setViewer(owner, viewerName));
+    await check("list_share_viewer_access", async () => {
+      await viewer.reload();
+      await open(viewer);
+    });
+    await check("list_share_viewer_readonly", () => expect(selected(viewer).locator(".order-handle")).toHaveCount(0));
   });
   await check("viewer_coordination", () => coordinateAsViewer(viewer, first, surprise));
   await check("browser_owner_secrecy", async () => {
