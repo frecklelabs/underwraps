@@ -82,19 +82,18 @@ test("Staging list profile runs with the local synthetic cast", async ({ browser
     const viewer = await viewerContext.newPage();
     await login(owner, "Owner");
     await login(viewer, "Second");
-    const passed = [];
+    const invoked = [];
     const date = new Date();
     date.setUTCDate(date.getUTCDate() + 1);
     const result = await runListChecks({
       owner, viewer, viewerName: "Second", runId: "0123456789abcdef0123456789abcdef",
       fixtureDate: date.toISOString().slice(0, 10),
       check: async (name, run) => {
-        const value = await run();
-        passed.push(name);
-        return value;
+        invoked.push(name);
+        return run();
       },
     });
-    expect(passed).toEqual(listChecks);
+    expect(invoked).toEqual(listChecks);
     expect(new URL(viewer.url()).searchParams.get("list")).toBe(result.list);
   } finally {
     await ownerContext.close();
