@@ -6,22 +6,22 @@ import {
 export const listChecks = Object.freeze([
   "list_create", "list_order", "list_share", "viewer_coordination", "browser_owner_secrecy",
 ]);
+export const sameDayFixtures = true;
 
-export async function runListChecks({ owner, viewer, viewerName, runId, check }) {
+export async function runListChecks({ owner, viewer, viewerName, runId, fixtureDate, check }) {
   if (!/^[a-f0-9]{32}$/.test(runId)) throw new Error("invalid smoke run ID");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fixtureDate)) throw new Error("missing smoke fixture date");
   const name = `Smoke ${runId}`;
   const first = "Top smoke wish";
   const second = "Lower smoke wish";
   const surprise = `Hidden smoke gift ${runId}`;
-  const date = new Date();
-  date.setUTCDate(date.getUTCDate() + 2);
   const open = async (page) => {
     await page.getByRole("link").filter({ has: page.getByText(name, { exact: true }) }).click();
     await expect(selected(page).getByRole("heading", { name, exact: true })).toBeVisible();
   };
 
   const list = await check("list_create", async () => {
-    await createList(owner, name, date.toISOString().slice(0, 10));
+    await createList(owner, name, fixtureDate);
     await open(owner);
     const listId = new URL(owner.url()).searchParams.get("list");
     expect(listId).toMatch(/^[1-9][0-9]{0,18}$/);
