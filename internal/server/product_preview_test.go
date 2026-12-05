@@ -61,7 +61,7 @@ func TestProductPreviewBrowserBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := previewInput{List: strconv.FormatInt(list.ID, 10), URL: "https://shop.example.invalid/item?private=value#private"}
+	input := previewInput{List: strconv.FormatInt(list.ID, 10), URL: "https://shop.example.invalid/item?variant=blue&utm_source=fixture#details"}
 	fixture.http(t, ownerCookie, ownerCSRF, "product_preview", input, http.StatusNotFound)
 	client, err := newPreviewClient(previewFixtureEndpoint, previewFixtureToken())
 	if err != nil {
@@ -97,7 +97,7 @@ func TestProductPreviewBrowserBoundary(t *testing.T) {
 	fixture.http(t, ownerCookie, ownerCSRF, "product_preview", input, http.StatusOK)
 	for range previewBurst {
 		result := fixture.http(t, ownerCookie, ownerCSRF, "product_preview", input, http.StatusOK)
-		if string(result) != `{"name":"Floor lamp","price":"USD 19.99"}` {
+		if string(result) != `{"link":"https://shop.example.invalid/item?variant=blue#details","name":"Floor lamp","price":"USD 19.99"}` {
 			t.Fatal("browser got unexpected fields")
 		}
 	}

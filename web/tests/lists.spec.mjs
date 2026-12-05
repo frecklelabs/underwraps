@@ -183,6 +183,8 @@ test("Link-first add is explicit, owner-only and leaves the form editable", asyn
     const fill = sheet.getByRole("button", { name: "Add", exact: true });
     const productLink = sheet.getByLabel("Product link");
     const example = "https://shop.example.invalid/item";
+    const tracked = `${example}?variant=blue&utm_source=fixture#details`;
+    const clean = `${example}?variant=blue#details`;
     const addItem = owner.getByRole("button", { name: "Add item", exact: true });
     await addItem.click();
     await expect(form).toBeVisible();
@@ -201,9 +203,9 @@ test("Link-first add is explicit, owner-only and leaves the form editable", asyn
       if (calls <= 3) {
         expect(route.request().postDataJSON()).toEqual({
           list: new URL(owner.url()).searchParams.get("list"),
-          url: example,
+          url: calls === 1 ? tracked : example,
         });
-        await route.fulfill({ json: { name: "Supplier title", price: "USD 12", image_token: "fixture-token", image_preview: "fixture-preview" } });
+        await route.fulfill({ json: { link: calls === 1 ? clean : example, name: "Supplier title", price: "USD 12", image_token: "fixture-token", image_preview: "fixture-preview" } });
       } else {
         await route.fulfill({ status: 502, json: { error: "Could not preview this link." } });
       }
@@ -214,13 +216,16 @@ test("Link-first add is explicit, owner-only and leaves the form editable", asyn
     expect(calls).toBe(0);
     await form.getByRole("button", { name: "Cancel" }).click();
     await addItem.click();
-    await productLink.fill(example);
+    await productLink.fill(tracked);
     await fill.click();
+    await expect(link).toHaveValue(clean);
     await expect(price).toHaveValue("USD 12");
     await expect(name).toHaveValue("Supplier title");
     await name.fill("My title");
     const image = form.getByRole("img", { name: "Product image preview" });
     await expect(image).toHaveAttribute("src", /^\/product-images\/\d+\/draft-fixture-preview$/);
+    await expect(form.getByText("Replace image by uploading a file or using an image URL.")).toBeVisible();
+    await expect(form.getByLabel("Image URL", { exact: true })).toBeVisible();
     await expect(form.getByRole("checkbox")).toHaveCount(0);
     await expect(selected(owner).getByRole("article")).toHaveCount(0);
     await owner.route("**/api/product_image_upload/*", async (route) => {
@@ -251,6 +256,7 @@ test("Link-first add is explicit, owner-only and leaves the form editable", asyn
     await expect(imageURL).toHaveValue("");
     await link.fill("https://shop.example.invalid/other");
     await expect(image).toHaveCount(1);
+    await link.fill(clean);
     const save = form.getByRole("button", { name: "Save item", exact: true });
     async function saveAndReadSubmission(itemName) {
       const [submission] = await Promise.all([
@@ -267,7 +273,8 @@ test("Link-first add is explicit, owner-only and leaves the form editable", asyn
       delete payload.image_token;
       await route.continue({ postData: JSON.stringify(payload) });
     }, { times: 1 });
-    await saveAndReadSubmission("My title");
+    const previewSubmission = await saveAndReadSubmission("My title");
+    expect(previewSubmission.request.Link).toBe(clean);
     expect(imageSubmission).toBe("fixture-copy");
 
     await addItem.click();

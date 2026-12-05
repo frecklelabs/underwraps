@@ -43,7 +43,7 @@ const home = archive ? "/?archive=1" : "/";
 const signInReturnKey = "signInListReturn";
 const listURL = (id, archived) => `/?list=${id}${archived ? "&archive=1" : ""}`;
 
-function ProductImagePicker({ list, onImage }) {
+function ProductImagePicker({ list, hasImage, onImage }) {
   const pending = useRef(null);
   const fileInput = useRef(null);
   const [busy, setBusy] = useState(false);
@@ -103,6 +103,7 @@ function ProductImagePicker({ list, onImage }) {
     replace("Copying image…", (signal) => api("product_image_url", { list, url }, signal), "Could not copy the image.");
   }
   return <div>
+    {hasImage && <p>Replace image by uploading a file or using an image URL.</p>}
     <label>Upload image<input ref={fileInput} type="file" accept="image/jpeg,image/png" onChange={upload} /></label>
     <small>JPEG or PNG, up to 1 MiB.</small>
     <label>Image URL<input type="text" inputMode="url" value={imageURL} maxLength={2048} disabled={busy}
@@ -148,7 +149,7 @@ function ProductLinkSheet({ list, onDetails, onClose }) {
       if (controller.signal.aborted) return;
       onDetails({
         ...empty,
-        Link: link,
+        Link: result.link || link,
         Name: result.name || "",
         Price: result.price || "",
         imageToken: result.image_token || "",
@@ -893,6 +894,22 @@ function App() {
                   {editing ? "Edit item" : owner ? "New item" : "New surprise"}
                 </h3>
                 {previewFeedback && <p role="status">{previewFeedback}</p>}
+                {request.imageToken && (
+                  <div>
+                    {request.imagePreview && <img className="draft-product-image"
+                      src={`/product-images/${body.List.ID}/draft-${request.imagePreview}`} alt="Product image preview" />}
+                    <button type="button" onClick={() => {
+                      setImagePickerVersion((version) => version + 1);
+                      setRequest((draft) => ({ ...draft, imageToken: "", imagePreview: "", replacementImage: false }));
+                    }}>
+                      Remove image
+                    </button>
+                  </div>
+                )}
+                {owner && !editing && productPreview && <ProductImagePicker key={imagePickerVersion} list={body.List.ID}
+                  hasImage={Boolean(request.imageToken)}
+                  onImage={(result) => setRequest((draft) => ({ ...draft, Image: "", imageToken: result.image_token,
+                    imagePreview: result.image_preview, replacementImage: true }))} />}
                 {[
                   "Name",
                   "Link",
@@ -936,21 +953,6 @@ function App() {
                     )}
                   </label>
                 ))}
-                {request.imageToken && (
-                  <div>
-                    {request.imagePreview && <img className="draft-product-image"
-                      src={`/product-images/${body.List.ID}/draft-${request.imagePreview}`} alt="Product image preview" />}
-                    <button type="button" onClick={() => {
-                      setImagePickerVersion((version) => version + 1);
-                      setRequest((draft) => ({ ...draft, imageToken: "", imagePreview: "", replacementImage: false }));
-                    }}>
-                      Remove image
-                    </button>
-                  </div>
-                )}
-                {owner && !editing && productPreview && <ProductImagePicker key={imagePickerVersion} list={body.List.ID}
-                  onImage={(result) => setRequest((draft) => ({ ...draft, Image: "", imageToken: result.image_token,
-                    imagePreview: result.image_preview, replacementImage: true }))} />}
                 <button>Save item</button>
                 <button type="button" onClick={() => setShowForm(false)}>
                   Cancel
