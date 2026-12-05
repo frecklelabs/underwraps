@@ -129,8 +129,11 @@ func TestProductImageBrowserLifecycle(t *testing.T) {
 	const storedURL = productURL + "?variant=blue%20dark&variant=red&cp=custom#details"
 	const pastedURL = productURL + "?variant=blue%20dark&%75tm_source=ad&gClid=ad&variant=red&cp=custom#details"
 	var preview previewFields
-	if err := json.Unmarshal(fixture.http(t, owner, csrf, "product_preview", previewInput{List: listID, URL: productURL}, 200), &preview); err != nil || preview.ImageToken == "" {
+	if err := json.Unmarshal(fixture.http(t, owner, csrf, "product_preview", previewInput{List: listID, URL: pastedURL}, 200), &preview); err != nil || preview.ImageToken == "" {
 		t.Fatal("image preview missing")
+	}
+	if preview.Link != storedURL {
+		t.Fatal("draft link did not remove tracking while preserving functional parameters and fragment")
 	}
 	draftPath := "/product-images/" + listID + "/draft-" + preview.ImagePreview
 	if preview.ImagePreview == "" || preview.ImagePreview == preview.ImageToken {
@@ -169,6 +172,7 @@ func TestProductImageBrowserLifecycle(t *testing.T) {
 	args["request"] = wrongLink
 	fixture.http(t, owner, csrf, "add_request", args, 409)
 	get(owner, draftPath, "same-origin", 200)
+	request.Link = preview.Link
 	args["request"] = request
 	var item struct{ ID string }
 	if err := json.Unmarshal(fixture.http(t, owner, csrf, "add_request", args, 200), &item); err != nil || item.ID == "" {

@@ -68,6 +68,7 @@ type previewFields struct {
 	Price        string `json:"price,omitempty"`
 	ImageToken   string `json:"image_token,omitempty"`
 	ImagePreview string `json:"image_preview,omitempty"`
+	Link         string `json:"link,omitempty"`
 }
 
 func newPreviewClient(rawEndpoint, token string) (*previewClient, error) {
@@ -276,7 +277,7 @@ func (s *Server) productPreview(w http.ResponseWriter, r *http.Request, identity
 		}
 	}
 	if !ok {
-		send(w, http.StatusBadGateway, map[string]string{"error": "Could not preview this link. You can still fill in the details manually."})
+		send(w, http.StatusBadGateway, map[string]string{"error": "Could not preview this link. Some shops block automatic lookups. You can still fill in the details manually."})
 		return
 	}
 	if len(jpeg) != 0 {
@@ -290,5 +291,8 @@ func (s *Server) productPreview(w http.ResponseWriter, r *http.Request, identity
 		return
 	}
 	success = fields != (previewFields{})
+	if !imageOnly {
+		fields.Link = cleanProductLink(strings.TrimSpace(input.URL))
+	}
 	send(w, http.StatusOK, fields)
 }

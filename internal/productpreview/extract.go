@@ -87,11 +87,18 @@ func extract(body []byte, page *url.URL) (Preview, string) {
 			imageRef = imageLink(stringValue(asset))
 		}
 	}
-	offers := primary["offers"]
-	if offers == nil {
-		offers = group["offers"]
+	preview.Price, preview.Currency = offerPrice(primary["offers"])
+	if preview.Price == "" && group != nil {
+		preferred, all := variantOffers(group["hasVariant"], page)
+		if len(preferred) != 0 {
+			preview.Price, preview.Currency = offerPrice(preferred)
+		} else {
+			preview.Price, preview.Currency = offerPrice(group["offers"])
+			if preview.Price == "" {
+				preview.Price, preview.Currency = offerPrice(all)
+			}
+		}
 	}
-	preview.Price, preview.Currency = offerPrice(offers)
 	if preview.Name == "" {
 		preview.Name = nameText(meta["og:title"])
 		if preview.Name == "" {
@@ -117,22 +124,13 @@ func matchingVariant(value any, page *url.URL) map[string]any {
 	if page == nil {
 		return nil
 	}
-	variants, ok := value.([]any)
-	if !ok {
-		variants = []any{value}
-	}
 	var match map[string]any
-	for _, member := range variants {
+	for _, member := range entries(value) {
 		candidate, ok := member.(map[string]any)
 		if !ok || !typed(candidate, "Product") {
 			continue
 		}
-		reference := stringValue(candidate["url"])
-		if reference == "" || len(reference) > maxURL {
-			continue
-		}
-		resolved, err := page.Parse(reference)
-		if err != nil || resolved.String() != page.String() {
+		if !matchesPage(candidate["url"], page) {
 			continue
 		}
 		if match != nil {
@@ -143,13 +141,55 @@ func matchingVariant(value any, page *url.URL) map[string]any {
 	return match
 }
 
-func offerPrice(value any) (price, currency string) {
-	offers, ok := value.([]any)
-	if !ok {
-		offers = []any{value}
+func entries(value any) []any {
+	if list, ok := value.([]any); ok {
+		return list
 	}
+	return []any{value}
+}
+
+func matchesPage(value any, page *url.URL) bool {
+	reference := stringValue(value)
+	if page == nil || reference == "" || len(reference) > maxURL {
+		return false
+	}
+	resolved, err := page.Parse(reference)
+	return err == nil && resolved.String() == page.String()
+}
+
+func variantOffers(value any, page *url.URL) (preferred, all []any) {
+	var segment string
+	if page != nil {
+		segment = strings.TrimRight(page.Path, "/")
+		segment = segment[strings.LastIndexByte(segment, '/')+1:]
+	}
+	for _, member := range entries(value) {
+		variant, ok := member.(map[string]any)
+		if !ok || !typed(variant, "Product") {
+			continue
+		}
+		matches := matchesPage(variant["url"], page) || segment != "" &&
+			(strings.EqualFold(segment, stringValue(variant["mpn"])) || strings.EqualFold(segment, stringValue(variant["sku"])))
+		for _, entry := range entries(variant["offers"]) {
+			offer, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			if price, _ := offerPrice(offer); price == "" {
+				continue
+			}
+			all = append(all, offer)
+			if matches || matchesPage(offer["url"], page) {
+				preferred = append(preferred, offer)
+			}
+		}
+	}
+	return preferred, all
+}
+
+func offerPrice(value any) (price, currency string) {
 	var lowest int64
-	for _, candidate := range offers {
+	for _, candidate := range entries(value) {
 		offer, ok := candidate.(map[string]any)
 		if !ok {
 			continue

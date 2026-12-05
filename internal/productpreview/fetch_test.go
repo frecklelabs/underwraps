@@ -264,6 +264,28 @@ func TestProductGroupVariant(t *testing.T) {
 	}
 }
 
+func TestProductGroupVariantPrices(t *testing.T) {
+	body := []byte(`<script type="application/ld+json">{"@type":"ProductGroup","name":"Shoes","hasVariant":[
+{"@type":"Product","mpn":"AB1234-025","offers":{"price":170,"priceCurrency":"USD"}},
+{"@type":"Product","mpn":"AB1234-025","offers":{"price":170,"priceCurrency":"USD"}},
+{"@type":"Product","mpn":"AB1234-025"},
+{"@type":"Product","mpn":"AB1234-999"},
+{"@type":"Product","sku":"AB1234-100","offers":[{"price":140,"priceCurrency":"USD"},{"price":130,"priceCurrency":"USD"}]},
+{"@type":"Product","offers":{"url":"/shoe/offer","price":150,"priceCurrency":"USD"}}
+]}</script>`)
+	for _, test := range []struct{ path, price string }{
+		{"/shoe/AB1234-025", "170"},
+		{"/shoe/AB1234-100", "130"},
+		{"/shoe/offer", "150"},
+		{"/shoe", "130"},
+	} {
+		preview, _ := extract(body, &url.URL{Scheme: "https", Host: "shop.example", Path: test.path})
+		if preview.Price != test.price || preview.Currency != "USD" {
+			t.Fatalf("%s: unexpected preview: %+v", test.path, preview)
+		}
+	}
+}
+
 func TestDestinationPolicy(t *testing.T) {
 	fetcher, err := New([]string{"blocked.example"}, nil)
 	if err != nil {
