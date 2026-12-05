@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import {
-  assertOwnerSecrecy, coordinateAsViewer, createList, moveUp, selected, setViewer,
+  assertOwnerSecrecy, coordinateAsViewer, createList, moveUp, saveViewer, selected,
 } from "./smoke-lists.mjs";
 
 export const listChecks = Object.freeze([
@@ -9,7 +9,7 @@ export const listChecks = Object.freeze([
 ]);
 export const sameDayFixtures = true;
 
-export async function runListChecks({ owner, viewer, viewerName, runId, fixtureDate, check }) {
+export async function runListChecks({ owner, viewer, runId, fixtureDate, check }) {
   if (!/^[a-f0-9]{32}$/.test(runId)) throw new Error("invalid smoke run ID");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fixtureDate)) throw new Error("missing smoke fixture date");
   const name = `Smoke ${runId}`;
@@ -44,12 +44,27 @@ export async function runListChecks({ owner, viewer, viewerName, runId, fixtureD
     await assertOwnerSecrecy(owner, name, [first, second], surprise);
   });
   await check("list_share", async () => {
-    await check("list_share_controls", async () => {
-      await owner.getByText("Sharing", { exact: true }).click();
-      const sharing = owner.getByRole("region", { name: "Who can see this" });
-      await expect(sharing.getByLabel(`Access for ${viewerName}`, { exact: true })).toBeVisible();
+    const sharing = owner.getByRole("region", { name: "Who can see this" });
+    const access = await check("list_share_controls", async () => {
+      const viewerId = await viewer.evaluate(async () => {
+        const response = await fetch("/api/me", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        if (!response.ok) throw new Error("viewer account unavailable");
+        return (await response.json()).Account?.User?.ID;
+      });
+      if (typeof viewerId !== "string" || !/^[1-9][0-9]{0,18}$/.test(viewerId)) {
+        throw new Error("invalid viewer account ID");
+      }
+      await owner.getByRole("button", { name: "Sharing", exact: true }).click();
+      const control = sharing.getByRole("combobox", { name: /^Access for / })
+        .and(sharing.locator(`select[name="${viewerId}"]`));
+      await expect(control).toBeVisible();
+      return control;
     });
-    await check("list_share_save", () => setViewer(owner, viewerName));
+    await check("list_share_save", () => saveViewer(sharing, access));
     await check("list_share_viewer_access", async () => {
       await viewer.reload();
       await open(viewer);

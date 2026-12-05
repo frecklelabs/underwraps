@@ -74,19 +74,41 @@ async function login(page, name) {
     page.getByRole("heading", { name: "Wish lists", exact: true }),
   ).toBeVisible();
 }
-test("Staging list profile runs with the local synthetic cast", async ({ browser }) => {
+test("Staging list profile shares with the intended viewer when names collide", async ({ browser }) => {
   const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true });
   const viewerContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const otherContext = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     const owner = await ownerContext.newPage();
     const viewer = await viewerContext.newPage();
-    await login(owner, "Owner");
+    const other = await otherContext.newPage();
+    await login(owner, "Third");
     await login(viewer, "Second");
+    await login(other, "Owner");
+    await expect(owner.getByRole("link", { name: "Administration", exact: true })).toHaveCount(0);
+    const admin = await otherContext.newPage();
+    await admin.goto(url);
+    await admin.getByRole("link", { name: "Administration", exact: true }).click();
+    await admin.getByRole("button", { name: "Load accounts", exact: true }).click();
+    const ownerSettings = admin.getByRole("form", { name: "Settings for Third" });
+    const canShare = ownerSettings.getByLabel("Can share own lists", { exact: true });
+    await expect(canShare).not.toBeChecked();
+    await canShare.check();
+    const [saved] = await Promise.all([
+      admin.waitForResponse((response) => new URL(response.url()).pathname === "/api/set_user"),
+      ownerSettings.getByRole("button", { name: "Save settings for Third", exact: true }).click(),
+    ]);
+    expect(saved.ok()).toBe(true);
+    const otherSettings = admin.getByRole("form", { name: "Settings for Owner" });
+    await otherSettings.getByLabel("Display name", { exact: true }).fill("Second");
+    await otherSettings.getByRole("button", { name: "Save settings for Owner", exact: true }).click();
+    await expect(admin.getByRole("form", { name: "Settings for Second" })).toHaveCount(2);
+    await admin.close();
     const invoked = [];
     const date = new Date();
     date.setUTCDate(date.getUTCDate() + 1);
     const result = await runListChecks({
-      owner, viewer, viewerName: "Second", runId: "0123456789abcdef0123456789abcdef",
+      owner, viewer, runId: "0123456789abcdef0123456789abcdef",
       fixtureDate: date.toISOString().slice(0, 10),
       check: async (name, run) => {
         invoked.push(name);
@@ -95,9 +117,13 @@ test("Staging list profile runs with the local synthetic cast", async ({ browser
     });
     expect(invoked).toEqual(listChecks);
     expect(new URL(viewer.url()).searchParams.get("list")).toBe(result.list);
+    await other.reload();
+    await expect(other.getByRole("heading", { name: "Wish lists", exact: true })).toBeVisible();
+    await expect(other.getByText("Smoke 0123456789abcdef0123456789abcdef", { exact: true })).toHaveCount(0);
   } finally {
     await ownerContext.close();
     await viewerContext.close();
+    await otherContext.close();
   }
 });
 async function add(page, name, price = "$12", quantity = 1) {

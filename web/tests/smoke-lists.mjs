@@ -52,13 +52,16 @@ export async function assertOwnerSecrecy(page, listName, requestNames, surpriseN
 
 export async function setViewer(page, name) {
   const sharing = page.getByRole("region", { name: "Who can see this" });
+  await saveViewer(sharing, sharing.getByLabel(`Access for ${name}`, { exact: true }));
+}
+
+export async function saveViewer(sharing, access) {
   await expect(sharing).toBeVisible();
-  const access = sharing.getByLabel(`Access for ${name}`, { exact: true });
   await access.selectOption("viewer");
   const save = sharing.getByRole("button", { name: "Save sharing", exact: true });
   const previousSave = await save.elementHandle();
   await save.click();
-  await page.waitForFunction((button) => !button.isConnected, previousSave, { timeout: 5000 });
+  await sharing.page().waitForFunction((button) => !button.isConnected, previousSave, { timeout: 5000 });
   await expect(access).toHaveValue("viewer");
 }
 
