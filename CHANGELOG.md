@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/frecklelabs/underwraps/compare/v1.0.0...v1.0.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **deps:** update Playwright to 1.65.2 ([a88042c](https://github.com/frecklelabs/underwraps/commit/a88042ce7fd1af4242fcd74a36a2aaaa22a8623c))
+
 ## 1.0.0 (2026-12-04)
 
 
