@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -320,6 +321,19 @@ func TestDestinationPolicy(t *testing.T) {
 	}
 }
 
+func gzipFixture(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if _, err := writer.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return compressed.Bytes()
+}
+
 func TestGzipHTML(t *testing.T) {
 	var fixture bytes.Buffer
 	compressor := gzip.NewWriter(&fixture)
@@ -407,7 +421,7 @@ func fixtureAddressAllowed(address netip.Addr) bool {
 	return address == fixtureIP
 }
 
-func fixtureFetcher(t *testing.T, handler http.HandlerFunc) *Fetcher {
+func fixtureFetcher(t *testing.T, handler http.HandlerFunc, extraHosts ...string) *Fetcher {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
@@ -417,7 +431,7 @@ func fixtureFetcher(t *testing.T, handler http.HandlerFunc) *Fetcher {
 	}
 	fetcher.allowAddress = fixtureAddressAllowed
 	fetcher.lookup = func(_ context.Context, _, host string) ([]netip.Addr, error) {
-		if host != "shop.example." && host != "cdn.example." {
+		if host != "shop.example." && host != "cdn.example." && !slices.Contains(extraHosts, host) {
 			t.Errorf("unexpected absolute DNS name %q", host)
 			return nil, ErrDestination
 		}

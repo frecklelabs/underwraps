@@ -117,6 +117,9 @@ func extract(body []byte, page *url.URL) (Preview, string) {
 			preview.Price, preview.Currency = pricePair(meta["og:price:amount"], meta["og:price:currency"])
 		}
 	}
+	if amazonProductPage(page) {
+		return fillAmazonProduct(body, preview, imageRef)
+	}
 	return preview, imageRef
 }
 
