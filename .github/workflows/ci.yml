@@ -167,6 +167,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        id: profile
         with:
           context: .
           target: staging-profile
@@ -174,6 +175,20 @@ jobs:
           tags: ghcr.io/${{ github.repository }}:staging-profile-sha-${{ github.sha }}
           labels: org.opencontainers.image.revision=${{ github.sha }}
           platforms: linux/amd64
+      - name: Verify published staging profile
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          DIGEST: ${{ steps.profile.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          archive=$(mktemp)
+          trap 'rm -f "$archive"' EXIT
+          ref="$IMAGE@$DIGEST"
+          docker pull --platform linux/amd64 "$ref"
+          docker image save --platform linux/amd64 -o "$archive" "$ref"
+          python3 scripts/verify-staging-smoke-profile.py "$archive"
+          printf 'Verified staging profile filesystem: `%s` (linux/amd64)\n' "$ref" >> "$GITHUB_STEP_SUMMARY"
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [test, leak]
