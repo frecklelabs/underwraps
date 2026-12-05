@@ -8,6 +8,7 @@ export const listChecks = Object.freeze([
   "list_share_viewer_access", "list_share_viewer_readonly", "viewer_coordination", "browser_owner_secrecy", "sharing_manager",
 ]);
 export const sameDayFixtures = true;
+export const coordinationBarrier = true;
 
 function sharingRegion(page) {
   return page.getByRole("region", { name: "Who can see this" });
@@ -23,7 +24,7 @@ function accountAccess(sharing, accountId) {
     .and(sharing.locator(`select[name="${accountId}"]`));
 }
 
-export async function runListChecks({ owner, viewer, runId, fixtureDate, check }) {
+export async function runListChecks({ owner, viewer, runId, fixtureDate, check, coordination }) {
   if (!/^[a-f0-9]{32}$/.test(runId)) throw new Error("invalid smoke run ID");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fixtureDate)) throw new Error("missing smoke fixture date");
   const name = `Smoke ${runId}`;
@@ -86,7 +87,10 @@ export async function runListChecks({ owner, viewer, runId, fixtureDate, check }
     await check("list_share_viewer_readonly", () => expect(selected(viewer).locator(".order-handle")).toHaveCount(0));
     return access.viewerId;
   });
-  await check("viewer_coordination", () => coordinateAsViewer(viewer, first, surprise));
+  await check("viewer_coordination", () => {
+    const coordinate = () => coordinateAsViewer(viewer, first, surprise);
+    return coordination ? coordination({ run: runId, list, viewerAccount: viewerId }, coordinate) : coordinate();
+  });
   await check("browser_owner_secrecy", async () => {
     await owner.reload();
     await assertOwnerSecrecy(owner, name, [first, second], surprise);

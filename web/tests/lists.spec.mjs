@@ -8,7 +8,7 @@ import {
   assertArchivedOwner, assertOwnerSecrecy, coordinateAsViewer, createList,
   expandItem, moveUp, selected, setViewer,
 } from "./smoke-lists.mjs";
-import { listChecks, runListChecks } from "./staging-profile.mjs";
+import { coordinationBarrier, listChecks, runListChecks } from "./staging-profile.mjs";
 const exec = promisify(execFile);
 let fixture, url, fixtureDir;
 test.beforeEach(async ({}, info) => {
@@ -105,17 +105,45 @@ test("Staging list profile checks viewer and manager access when names collide",
     await expect(admin.getByRole("form", { name: "Settings for Second" })).toHaveCount(2);
     await admin.close();
     const invoked = [];
+    const barriers = [];
+    const runId = "0123456789abcdef0123456789abcdef";
+    const accountId = async (page) => {
+      const endpoint = new URL("/api/me", page.url());
+      const response = await page.request.post(endpoint.href, { headers: { Origin: endpoint.origin }, data: {} });
+      expect(response.ok()).toBe(true);
+      return (await response.json()).Account.User.ID;
+    };
+    const viewerAccount = await accountId(viewer);
+    expect(viewerAccount).toMatch(/^[1-9][0-9]*$/);
+    expect(viewerAccount).not.toBe(await accountId(other));
+    expect(coordinationBarrier).toBe(true);
     const date = new Date();
     date.setUTCDate(date.getUTCDate() + 1);
     const result = await runListChecks({
-      owner, viewer, runId: "0123456789abcdef0123456789abcdef",
+      owner, viewer, runId,
       fixtureDate: date.toISOString().slice(0, 10),
       check: async (name, run) => {
         invoked.push(name);
         return run();
       },
+      coordination: async (binding, coordinate) => {
+        barriers.push(binding);
+        expect(invoked.slice(-4)).toEqual([
+          "list_share_save", "list_share_viewer_access", "list_share_viewer_readonly", "viewer_coordination",
+        ]);
+        expect(binding).toEqual({ run: runId, list: new URL(owner.url()).searchParams.get("list"), viewerAccount });
+        expect(new URL(viewer.url()).searchParams.get("list")).toBe(binding.list);
+        const wish = viewer.getByRole("article", { name: "Top smoke wish", exact: true });
+        const surprise = viewer.getByRole("article", { name: `Hidden smoke gift ${runId}`, exact: true });
+        await expect(wish.getByRole("button", { name: "Mark bought", exact: true })).toBeVisible();
+        await expect(surprise).toHaveCount(0);
+        await coordinate();
+        await expect(wish.getByText("Bought by you", { exact: true })).toBeVisible();
+        await expect(surprise).toBeVisible();
+      },
     });
     expect(invoked).toEqual(listChecks);
+    expect(barriers).toEqual([{ run: runId, list: result.list, viewerAccount }]);
     expect(new URL(viewer.url()).searchParams.get("list")).toBe(result.list);
     await other.reload();
     await expect(other.getByRole("heading", { name: "Wish lists", exact: true })).toBeVisible();
