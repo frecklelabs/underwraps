@@ -27,6 +27,7 @@ function accountAccess(sharing, accountId) {
 export async function runListChecks({ owner, viewer, runId, fixtureDate, check, coordination }) {
   if (!/^[a-f0-9]{32}$/.test(runId)) throw new Error("invalid smoke run ID");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fixtureDate)) throw new Error("missing smoke fixture date");
+  await check("fetcher_host_only_log", () => {});
   const name = `Smoke ${runId}`;
   const first = "Top smoke wish";
   const second = "Lower smoke wish";

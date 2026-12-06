@@ -104,14 +104,45 @@ func (fetcher *Fetcher) fetch(ctx context.Context, raw string, imageOnly bool) (
 		return Preview{}, ErrDestination
 	}
 	target, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || fetcher.normalize(target) != nil {
+	if err != nil {
 		return Preview{}, ErrDestination
 	}
-	select {
-	case fetcher.slots <- struct{}{}:
-		defer func() { <-fetcher.slots }()
-	default:
-		return Preview{}, ErrBusy
+	hadUserInfo := target.User != nil
+	target.User = nil
+	if fetcher.normalize(target) != nil {
+		return Preview{}, ErrDestination
+	}
+	if !hadUserInfo {
+		select {
+		case fetcher.slots <- struct{}{}:
+			defer func() { <-fetcher.slots }()
+		default:
+			return Preview{}, ErrBusy
+		}
+	}
+	var pageStats, imageStats resourceStats
+	var preview Preview
+	if imageOnly {
+		defer func() {
+			log.Printf("product_image host=%q status=%d bytes=%d outcome=%s reason=%s",
+				target.Hostname(), imageStats.status, imageStats.bytes, imageStats.outcome, imageStats.reason)
+		}()
+	} else {
+		defer func() {
+			log.Printf("product_preview host=%q status=%d bytes=%d outcome=%s name=%t price=%t image=%t image_status=%d image_bytes=%d image_outcome=%s final_host=%q redirects=%d reason=%s image_reason=%s",
+				target.Hostname(), pageStats.status, pageStats.bytes, pageStats.outcome, preview.Name != "", preview.Price != "", len(preview.JPEG) != 0,
+				imageStats.status, imageStats.bytes, imageStats.outcome, pageStats.finalHost, pageStats.redirects, pageStats.reason, imageStats.reason)
+		}()
+		imageStats.outcome = "not_requested"
+		imageStats.reason = "none"
+	}
+	if hadUserInfo {
+		if imageOnly {
+			imageStats = resourceStats{outcome: "invalid_destination", reason: "none"}
+		} else {
+			pageStats = resourceStats{outcome: "invalid_destination", finalHost: target.Hostname(), reason: "none"}
+		}
+		return Preview{}, ErrDestination
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -122,22 +153,11 @@ func (fetcher *Fetcher) fetch(ctx context.Context, raw string, imageOnly bool) (
 		request.Header.Del("Referer")
 		return fetcher.normalize(request.URL)
 	}}
-	var pageStats, imageStats resourceStats
-	var preview Preview
 	if imageOnly {
 		preview.JPEG, err = readImage(ctx, client, target, &imageStats)
-		log.Printf("product_image host=%q status=%d bytes=%d outcome=%s reason=%s",
-			target.Hostname(), imageStats.status, imageStats.bytes, imageStats.outcome, imageStats.reason)
 		return preview, err
 	}
 	fetcher.attempts.Add(1)
-	defer func() {
-		log.Printf("product_preview host=%q status=%d bytes=%d outcome=%s name=%t price=%t image=%t image_status=%d image_bytes=%d image_outcome=%s final_host=%q redirects=%d reason=%s image_reason=%s",
-			target.Hostname(), pageStats.status, pageStats.bytes, pageStats.outcome, preview.Name != "", preview.Price != "", len(preview.JPEG) != 0,
-			imageStats.status, imageStats.bytes, imageStats.outcome, pageStats.finalHost, pageStats.redirects, pageStats.reason, imageStats.reason)
-	}()
-	imageStats.outcome = "not_requested"
-	imageStats.reason = "none"
 	body, page, err := readResource(ctx, client, target, maxHTML, &pageStats, "text/html")
 	if err != nil {
 		return Preview{}, err

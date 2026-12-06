@@ -158,7 +158,7 @@ test("Staging list profile checks viewer and manager access when names collide",
         await expect(surprise).toBeVisible();
       },
     });
-    expect(invoked).toEqual(listChecks);
+    expect(invoked).toEqual(["fetcher_host_only_log", ...listChecks]);
     expect(barriers).toEqual([{ run: runId, list: result.list, viewerAccount }]);
     expect(new URL(viewer.url()).searchParams.get("list")).toBe(result.list);
     await other.reload();

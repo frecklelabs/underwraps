@@ -75,10 +75,82 @@ func TestPreviewFixture(t *testing.T) {
 		!strings.Contains(lines[1], `final_host="shop.example" redirects=0 reason=status`) {
 		t.Fatal("missing safe preview diagnostics")
 	}
-	for _, private := range []string{"/start", "catalog", "photo.png", "private-missing", "strip=", "tracker", "secret", "fragment", "Desk Lamp", "29.90", "fixture=drop"} {
-		if strings.Contains(diagnostics.String(), private) {
+	assertNoPrivatePreviewData(t, diagnostics.String())
+}
+
+func assertNoPrivatePreviewData(t *testing.T, logged string) {
+	t.Helper()
+	for _, private := range []string{"/start", "catalog", "photo.png", "private-missing", "strip=", "tracker", "secret", "fragment", "Desk Lamp", "29.90", "fixture=drop",
+		"http://", "/private-", "lookup=", "other=", "initial-user", "initial-pass", "redirect-user", "redirect-pass", "redirect-section"} {
+		if strings.Contains(logged, private) {
 			t.Fatal("preview diagnostics included private request or response data")
 		}
+	}
+}
+
+func TestFetcherHostOnlyLog(t *testing.T) {
+	var diagnostics bytes.Buffer
+	originalLog, originalFlags, originalPrefix := log.Writer(), log.Flags(), log.Prefix()
+	log.SetOutput(&diagnostics)
+	log.SetFlags(0)
+	log.SetPrefix("")
+	t.Cleanup(func() {
+		log.SetOutput(originalLog)
+		log.SetFlags(originalFlags)
+		log.SetPrefix(originalPrefix)
+	})
+	const page = `<meta property="og:title" content="Desk Lamp">`
+	for _, test := range []struct {
+		name, authority, path string
+		wantErr               error
+		requests              int32
+		imageOnly             bool
+		wantLog               string
+	}{
+		{"success", "shop.example", "/private-item", nil, 1, false,
+			fmt.Sprintf(`status=200 bytes=%d outcome=read name=true price=false image=false image_status=0 image_bytes=0 image_outcome=not_requested final_host="shop.example" redirects=0 reason=none image_reason=none`, len(page))},
+		{"failure", "shop.example", "/private-missing", ErrUnavailable, 1, false,
+			`status=404 bytes=0 outcome=response_rejected name=false price=false image=false image_status=0 image_bytes=0 image_outcome=not_requested final_host="shop.example" redirects=0 reason=status image_reason=none`},
+		{"redirect", "shop.example", "/private-start", nil, 2, false,
+			fmt.Sprintf(`status=200 bytes=%d outcome=read name=true price=false image=false image_status=0 image_bytes=0 image_outcome=not_requested final_host="cdn.example" redirects=1 reason=none image_reason=none`, len(page))},
+		{"initial userinfo rejected", "initial-user:initial-pass@SHOP.EXAMPLE.:80", "/private-item", ErrDestination, 0, false,
+			`status=0 bytes=0 outcome=invalid_destination name=false price=false image=false image_status=0 image_bytes=0 image_outcome=not_requested final_host="shop.example" redirects=0 reason=none image_reason=none`},
+		{"redirect userinfo rejected", "shop.example", "/private-reject", ErrDestination, 1, false,
+			`status=0 bytes=0 outcome=invalid_destination name=false price=false image=false image_status=0 image_bytes=0 image_outcome=not_requested final_host="shop.example" redirects=0 reason=none image_reason=none`},
+		{"image failure", "shop.example", "/private-image", ErrUnavailable, 1, true, `status=404 bytes=0 outcome=response_rejected reason=status`},
+		{"image userinfo rejected", "initial-user:initial-pass@shop.example", "/private-image", ErrDestination, 0, true, `status=0 bytes=0 outcome=invalid_destination reason=none`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			diagnostics.Reset()
+			var requests atomic.Int32
+			fetcher := fixtureFetcher(t, func(writer http.ResponseWriter, request *http.Request) {
+				requests.Add(1)
+				switch request.Host + request.URL.Path {
+				case "shop.example/private-start":
+					http.Redirect(writer, request, "http://cdn.example/private-target?other=value#redirect-section", http.StatusFound)
+				case "shop.example/private-reject":
+					http.Redirect(writer, request, "http://redirect-user:redirect-pass@cdn.example/private-target?other=value#redirect-section", http.StatusFound)
+				case "shop.example/private-item", "cdn.example/private-target":
+					writer.Header().Set("Content-Type", "text/html")
+					fmt.Fprint(writer, page)
+				default:
+					http.NotFound(writer, request)
+				}
+			})
+			lookup, event := fetcher.Fetch, "product_preview"
+			if test.imageOnly {
+				lookup, event = fetcher.FetchImage, "product_image"
+			}
+			preview, err := lookup(t.Context(), "http://"+test.authority+test.path+"?lookup=fixture#private-fragment")
+			if err != test.wantErr || requests.Load() != test.requests || (err == nil && preview.Name != "Desk Lamp") {
+				t.Fatalf("unexpected lookup: requests=%d error=%v", requests.Load(), err)
+			}
+			logged := diagnostics.String()
+			assertNoPrivatePreviewData(t, logged)
+			if logged != event+` host="shop.example" `+test.wantLog+"\n" {
+				t.Fatal("lookup did not emit exactly one line with the expected safe diagnostics")
+			}
+		})
 	}
 }
 
