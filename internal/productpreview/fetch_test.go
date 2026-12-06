@@ -20,15 +20,12 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 func TestPreviewFixture(t *testing.T) {
-	var diagnostics bytes.Buffer
-	originalLog := log.Writer()
-	log.SetOutput(&diagnostics)
-	t.Cleanup(func() { log.SetOutput(originalLog) })
 	var fixture bytes.Buffer
 	if err := png.Encode(&fixture, image.NewRGBA(image.Rect(0, 0, 640, 320))); err != nil {
 		t.Fatal(err)
@@ -66,39 +63,77 @@ func TestPreviewFixture(t *testing.T) {
 	if _, err := fetcher.Fetch(t.Context(), "http://shop.example/private-missing?tracker=secret#fragment"); err != ErrUnavailable {
 		t.Fatal("missing page did not return a fixed error")
 	}
-	lines := strings.Split(strings.TrimSpace(diagnostics.String()), "\n")
-	if len(lines) != 2 || !strings.Contains(lines[0], `product_preview host="shop.example" status=200 bytes=`) ||
-		!strings.Contains(lines[0], "outcome=read name=true price=true image=true image_status=200") ||
-		!strings.Contains(lines[0], `final_host="cdn.example" redirects=1 reason=none image_reason=none`) ||
-		!strings.Contains(lines[1], `product_preview host="shop.example" status=404 bytes=0 outcome=response_rejected name=false price=false image=false`) ||
-		!strings.Contains(lines[1], `final_host="shop.example" redirects=0 reason=status`) {
-		t.Fatal("missing safe preview diagnostics")
-	}
-	for _, private := range []string{"/start", "catalog", "photo.png", "private-missing", "strip=", "tracker", "secret", "fragment", "Desk Lamp", "29.90", "fixture=drop"} {
-		if strings.Contains(diagnostics.String(), private) {
-			t.Fatal("preview diagnostics included private request or response data")
-		}
-	}
 }
 
-func TestImageFailureDiagnostics(t *testing.T) {
+func TestFetcherHostOnlyLog(t *testing.T) {
 	var diagnostics bytes.Buffer
-	originalLog := log.Writer()
+	originalLog, originalFlags, originalPrefix := log.Writer(), log.Flags(), log.Prefix()
 	log.SetOutput(&diagnostics)
-	t.Cleanup(func() { log.SetOutput(originalLog) })
+	log.SetFlags(0)
+	log.SetPrefix("")
+	t.Cleanup(func() {
+		log.SetOutput(originalLog)
+		log.SetFlags(originalFlags)
+		log.SetPrefix(originalPrefix)
+	})
 	for _, test := range []struct {
-		name, outcome, reason string
-		failure               error
+		name, authority, path string
+		wantErr               error
+		requests              int
+		imageOnly             bool
 	}{
-		{"dial", "request_failed", "dial", errors.New("private dial text")},
-		{"timeout", "request_failed", "timeout", context.DeadlineExceeded},
-		{"tls", "request_failed", "tls", nil},
-		{"status", "response_rejected", "status", nil},
-		{"type", "response_rejected", "type", nil},
-		{"size", "response_rejected", "size", nil},
+		{"success", "shop.example", "/private-item", nil, 1, false},
+		{"userinfo rejected", "local-user:local-pass@shop.example", "/private-item", ErrDestination, 0, false},
+		{"failure", "shop.example", "/private-missing", ErrUnavailable, 1, false},
+		{"redirect", "shop.example", "/private-start", nil, 2, false},
+		{"redirect rejected", "shop.example", "/private-reject", ErrDestination, 1, false},
+		{"image failure", "shop.example", "/private-image", ErrUnavailable, 1, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			diagnostics.Reset()
+			var requests atomic.Int32
+			fetcher := fixtureFetcher(t, func(writer http.ResponseWriter, request *http.Request) {
+				requests.Add(1)
+				switch request.Host + request.URL.Path {
+				case "shop.example/private-start":
+					http.Redirect(writer, request, "http://cdn.example/private-target?other=private#section", http.StatusFound)
+				case "shop.example/private-reject":
+					http.Redirect(writer, request, "http://local-user:local-pass@cdn.example/private-target?other=private#section", http.StatusFound)
+				case "shop.example/private-item", "cdn.example/private-target":
+					writer.Header().Set("Content-Type", "text/html")
+					fmt.Fprint(writer, `<meta property="og:title" content="Desk Lamp">`)
+				default:
+					http.NotFound(writer, request)
+				}
+			})
+			lookup, event := fetcher.Fetch, "product_preview"
+			if test.imageOnly {
+				lookup, event = fetcher.FetchImage, "product_image"
+			}
+			preview, err := lookup(t.Context(), "http://"+test.authority+test.path+"?lookup=fixture#private-fragment")
+			if err != test.wantErr || int(requests.Load()) != test.requests || (err == nil && preview.Name != "Desk Lamp") {
+				t.Fatalf("unexpected lookup: requests=%d error=%v", requests.Load(), err)
+			}
+			if diagnostics.String() != event+" host=\"shop.example\"\n" {
+				t.Fatal("lookup did not emit exactly one host-only log line")
+			}
+		})
+	}
+}
+
+func TestImageFailuresPreservePartialPreview(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		failure error
+	}{
+		{"dial", errors.New("private dial text")},
+		{"timeout", context.DeadlineExceeded},
+		{"tls", nil},
+		{"status", nil},
+		{"type", nil},
+		{"size", nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			fetcher := fixtureFetcher(t, func(writer http.ResponseWriter, request *http.Request) {
 				if request.URL.Path == "/item" {
 					writer.Header().Set("Content-Type", "text/html")
@@ -140,12 +175,6 @@ func TestImageFailureDiagnostics(t *testing.T) {
 			preview, err := fetcher.Fetch(t.Context(), "http://shop.example/item")
 			if err != nil || preview.Name != "Fixture" || len(preview.JPEG) != 0 {
 				t.Fatalf("did not preserve partial preview: %+v, %v", preview, err)
-			}
-			logged := diagnostics.String()
-			if !strings.Contains(logged, "image_outcome="+test.outcome+" ") ||
-				!strings.Contains(logged, "image_reason="+test.reason) ||
-				strings.Contains(logged, "cdn.example") || strings.Contains(logged, "private") || strings.Contains(logged, "strip=") {
-				t.Fatal("missing fixed image diagnostic or leaked details")
 			}
 		})
 	}
