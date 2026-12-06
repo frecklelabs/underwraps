@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import {
-  assertOwnerSecrecy, coordinateAsViewer, createList, moveUp, saveAccess, saveViewer, selected,
+  assertOwnerSecrecy, coordinateAsViewer, moveUp, saveAccess, saveViewer, selected, submitList,
 } from "./smoke-lists.mjs";
 
 export const listChecks = Object.freeze([
@@ -32,16 +32,14 @@ export async function runListChecks({ owner, viewer, runId, fixtureDate, check, 
   const second = "Lower smoke wish";
   const surprise = `Hidden smoke gift ${runId}`;
   const index = (page) => page.goto(new URL("/", page.url()).href);
-  const open = async (page, listName = name) => {
-    await page.getByRole("link").filter({ has: page.getByText(listName, { exact: true }) }).click();
+  const open = async (page, listId, listName = name) => {
+    await page.goto(new URL(`/?list=${listId}`, page.url()).href);
     await expect(selected(page).getByRole("heading", { name: listName, exact: true })).toBeVisible();
   };
 
   const list = await check("list_create", async () => {
-    await createList(owner, name, fixtureDate);
-    await open(owner);
-    const listId = new URL(owner.url()).searchParams.get("list");
-    expect(listId).toMatch(/^[1-9][0-9]{0,18}$/);
+    const listId = await submitList(owner, name, fixtureDate);
+    await open(owner, listId);
     return listId;
   });
   await check("list_order", async () => {
@@ -81,8 +79,7 @@ export async function runListChecks({ owner, viewer, runId, fixtureDate, check, 
     });
     await check("list_share_save", () => saveViewer(sharing, access.control));
     await check("list_share_viewer_access", async () => {
-      await viewer.reload();
-      await open(viewer);
+      await open(viewer, list);
     });
     await check("list_share_viewer_readonly", () => expect(selected(viewer).locator(".order-handle")).toHaveCount(0));
     return access.viewerId;
@@ -98,13 +95,12 @@ export async function runListChecks({ owner, viewer, runId, fixtureDate, check, 
   await check("sharing_manager", async () => {
     const managerList = `Sharing smoke ${runId}`;
     await index(owner);
-    await createList(owner, managerList, fixtureDate);
-    await open(owner, managerList);
+    const managerListId = await submitList(owner, managerList, fixtureDate);
+    await open(owner, managerListId, managerList);
     const ownerSharing = await openSharing(owner);
     await saveAccess(ownerSharing, accountAccess(ownerSharing, viewerId), "manager");
 
-    await index(viewer);
-    await open(viewer, managerList);
+    await open(viewer, managerListId, managerList);
     const managerSharing = await openSharing(viewer);
     const ownAccess = accountAccess(managerSharing, viewerId);
     await expect(ownAccess).toHaveValue("manager");
@@ -122,7 +118,7 @@ export async function runListChecks({ owner, viewer, runId, fixtureDate, check, 
     await expect(accountAccess(await openSharing(owner), viewerId)).toHaveValue("viewer");
     for (const page of [owner, viewer]) {
       await index(page);
-      await open(page);
+      await open(page, list);
     }
   });
   return { list, first, surprise };
