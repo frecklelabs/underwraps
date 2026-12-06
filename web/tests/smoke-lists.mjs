@@ -5,14 +5,27 @@ export function selected(page) {
 }
 
 export async function createList(page, name, date) {
+  await submitList(page, name, date);
+  await expect(page.getByRole("link").filter({ has: page.getByText(name, { exact: true }) })).toBeVisible();
+}
+
+export async function submitList(page, name, date) {
   const toggle = page.getByText("Create a list", { exact: true });
   await toggle.click();
   const form = page.locator("details").filter({ has: toggle });
   await form.getByLabel("List name", { exact: true }).fill(name);
   await form.getByLabel("Occasion date", { exact: true }).fill(date);
-  await form.getByRole("button", { name: "Create list", exact: true }).click();
-  await expect(page.getByRole("link").filter({ has: page.getByText(name, { exact: true }) })).toBeVisible();
+  const [response] = await Promise.all([
+    page.waitForResponse((candidate) => candidate.url() === new URL("/api/create_list", page.url()).href &&
+      candidate.request().method() === "POST"),
+    form.getByRole("button", { name: "Create list", exact: true }).click(),
+  ]);
+  expect(response.status()).toBe(200);
+  const list = await response.json();
+  if (typeof list?.ID !== "string" || !/^[1-9][0-9]{0,18}$/.test(list.ID) ||
+      list.Name !== name || list.Occasion !== date) throw new Error("invalid created list");
   await toggle.click();
+  return list.ID;
 }
 
 export async function expandItem(page, name) {

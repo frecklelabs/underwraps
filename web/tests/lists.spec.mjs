@@ -119,9 +119,25 @@ test("Staging list profile checks viewer and manager access when names collide",
     expect(coordinationBarrier).toBe(true);
     const date = new Date();
     date.setUTCDate(date.getUTCDate() + 1);
+    const fixtureDate = date.toISOString().slice(0, 10);
+    for (const actor of [owner, viewer]) {
+      await actor.getByText("Create a list", { exact: true }).click();
+      const name = actor.getByLabel("List name", { exact: true });
+      const submit = actor.getByRole("button", { name: "Create list", exact: true });
+      const lists = actor.getByRole("region", { name: "Lists", exact: true });
+      for (let index = 0; index < 20; index++) {
+        await name.fill(`Earlier list ${index}`);
+        await actor.getByLabel("Occasion date", { exact: true }).fill(fixtureDate);
+        await submit.click();
+        await expect(lists.getByRole("link")).toHaveCount(index + 1);
+        await expect(submit).toBeEnabled();
+      }
+      await actor.getByText("Create a list", { exact: true }).click();
+      await expect(lists.getByRole("button", { name: "More lists" })).toBeEnabled();
+    }
     const result = await runListChecks({
       owner, viewer, runId,
-      fixtureDate: date.toISOString().slice(0, 10),
+      fixtureDate,
       check: async (name, run) => {
         invoked.push(name);
         return run();
