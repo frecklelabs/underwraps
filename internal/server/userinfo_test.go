@@ -23,35 +23,38 @@ func TestMCPUserInfo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkLog := captureMCPRefusals(t)
 	const member = `{"sub":"second","groups":["fixture-family"]}`
 	for _, test := range []struct {
-		name, response string
-		typ            jose.ContentType
-		modify         func(map[string]any)
-		corrupt        bool
-		status, calls  int
+		name, response, reason string
+		typ                    jose.ContentType
+		modify                 func(map[string]any)
+		corrupt                bool
+		expireOnUserInfo       bool
+		status, calls          int
 	}{
 		{name: "member", response: member, status: 200, calls: 1},
 		{name: "media type header", typ: "application/at+JWT", response: member, status: 200, calls: 1},
-		{name: "signed ID token even with both audiences", typ: "JWT", status: 401},
-		{name: "wrong resource case", modify: func(c map[string]any) { c["aud"] = []string{"MCP", issuer} }, status: 401},
-		{name: "issuer audience alone", modify: func(c map[string]any) { c["aud"] = issuer }, status: 401},
-		{name: "missing issuer co-audience", modify: func(c map[string]any) { c["aud"] = config.MCPAudience }, status: 401},
-		{name: "wrong issuer", modify: func(c map[string]any) { c["iss"] = issuer + "/" }, status: 401},
-		{name: "expired", modify: func(c map[string]any) { c["exp"] = time.Now().Add(-time.Hour).Unix() }, status: 401},
-		{name: "missing expiry", modify: func(c map[string]any) { delete(c, "exp") }, status: 401},
-		{name: "invalid signature", corrupt: true, status: 401},
-		{name: "case-mismatched subject", response: `{"sub":"Second","groups":["fixture-family"]}`, status: 401, calls: 1},
-		{name: "duplicate subject", response: `{"sub":"other","sub":"second","groups":["fixture-family"]}`, status: 401, calls: 1},
-		{name: "missing groups", response: `{"sub":"second"}`, status: 401, calls: 1},
-		{name: "null groups", response: `{"sub":"second","groups":null}`, status: 401, calls: 1},
-		{name: "invalid group", response: `{"sub":"second","groups":["fixture-family",null]}`, status: 401, calls: 1},
+		{name: "signed ID token even with both audiences", typ: "JWT", status: 401, reason: "token_type"},
+		{name: "wrong resource case", modify: func(c map[string]any) { c["aud"] = []string{"MCP", issuer} }, status: 401, reason: "token_validation"},
+		{name: "issuer audience alone", modify: func(c map[string]any) { c["aud"] = issuer }, status: 401, reason: "token_validation"},
+		{name: "missing issuer co-audience", modify: func(c map[string]any) { c["aud"] = config.MCPAudience }, status: 401, reason: "issuer_audience"},
+		{name: "wrong issuer", modify: func(c map[string]any) { c["iss"] = issuer + "/" }, status: 401, reason: "token_validation"},
+		{name: "expired", modify: func(c map[string]any) { c["exp"] = time.Now().Add(-time.Hour).Unix() }, status: 401, reason: "token_validation"},
+		{name: "missing expiry", modify: func(c map[string]any) { delete(c, "exp") }, status: 401, reason: "token_validation"},
+		{name: "invalid signature", corrupt: true, status: 401, reason: "token_validation"},
+		{name: "case-mismatched subject", response: `{"sub":"Second","groups":["fixture-family"]}`, status: 401, calls: 1, reason: "userinfo_identity"},
+		{name: "duplicate subject", response: `{"sub":"other","sub":"second","groups":["fixture-family"]}`, status: 401, calls: 1, reason: "userinfo_identity"},
+		{name: "missing groups", response: `{"sub":"second"}`, status: 401, calls: 1, reason: "userinfo_identity"},
+		{name: "null groups", response: `{"sub":"second","groups":null}`, status: 401, calls: 1, reason: "userinfo_identity"},
+		{name: "invalid group", response: `{"sub":"second","groups":["fixture-family",null]}`, status: 401, calls: 1, reason: "userinfo_identity"},
 		{name: "nonmember cannot inherit JWT groups", response: `{"sub":"second","groups":[]}`, modify: func(c map[string]any) { c["groups"] = []string{"fixture-family"} }, status: 403, calls: 1},
-		{name: "trailing JSON", response: member + `{}`, status: 401, calls: 1},
-		{name: "oversize", response: member + strings.Repeat(" ", userInfoLimit), status: 401, calls: 1},
-		{name: "redirect", response: "redirect", status: 401, calls: 1},
-		{name: "provider error", response: "error", status: 401, calls: 1},
-		{name: "timeout", response: "timeout", status: 401, calls: 1},
+		{name: "trailing JSON", response: member + `{}`, status: 401, calls: 1, reason: "userinfo_identity"},
+		{name: "oversize", response: member + strings.Repeat(" ", userInfoLimit), status: 401, calls: 1, reason: "userinfo_response"},
+		{name: "redirect", response: "redirect", status: 401, calls: 1, reason: "userinfo_response"},
+		{name: "provider error", response: "error", status: 401, calls: 1, reason: "userinfo_response"},
+		{name: "timeout", response: "timeout", status: 401, calls: 1, reason: "userinfo_request"},
+		{name: "expired after UserInfo", response: member, status: 401, calls: 1, reason: "userinfo_context_or_expiry", expireOnUserInfo: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			claims := f.issuer.claims("second", config.MCPAudience)
@@ -72,6 +75,16 @@ func TestMCPUserInfo(t *testing.T) {
 				bearer = strings.Join(parts, ".")
 			}
 			var calls atomic.Int32
+			if test.expireOnUserInfo {
+				clock := app.clock
+				t.Cleanup(func() { app.clock = clock })
+				app.clock = func() time.Time {
+					if calls.Load() > 0 {
+						return clock().Add(24 * time.Hour)
+					}
+					return clock()
+				}
+			}
 			f.issuer.mu.Lock()
 			f.issuer.userInfo = func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
@@ -93,6 +106,7 @@ func TestMCPUserInfo(t *testing.T) {
 			f.issuer.mu.Unlock()
 			f.handler = app.Handler()
 			f.mcp(t, bearer, "lists", map[string]any{}, test.status)
+			checkLog(t, test.reason)
 			if got := int(calls.Load()); got != test.calls {
 				t.Fatalf("UserInfo requests: got %d, want %d", got, test.calls)
 			}
@@ -110,6 +124,7 @@ func TestMCPUserInfo(t *testing.T) {
 	f.handler = f.s.Handler()
 	legacy := f.issuer.sign(t, f.issuer.claims("second", config.MCPAudience))
 	f.mcp(t, legacy, "lists", map[string]any{}, 200)
+	checkLog(t, "")
 	if unexpected.Load() != 0 {
 		t.Fatal("browser or default MCP contacted UserInfo")
 	}

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -165,8 +166,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, out)
 }
 func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
-	p, err := s.caller(r)
-	if err != nil {
+	p, refusal := s.caller(r)
+	if refusal != mcpAuthenticated {
+		log.Printf("MCP token refused reason=%s", refusal)
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		http.Error(w, "invalid caller", 401)
 		return
