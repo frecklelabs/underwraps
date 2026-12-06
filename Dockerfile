@@ -15,6 +15,14 @@ ENTRYPOINT ["/product-preview"]
 
 FROM source AS build
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/underwraps ./cmd/underwraps
+FROM gcr.io/distroless/static-debian13:nonroot AS staging-bundle
+COPY --from=build /out/underwraps /underwraps
+COPY --from=preview-build /out/product-preview /product-preview
+COPY --from=staging-profile /profile /profile
+COPY --from=build /src/web/package.json /staging-package.json
+USER 65532:65532
+ENTRYPOINT ["/underwraps"]
+
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/underwraps /underwraps
 USER 65532:65532
