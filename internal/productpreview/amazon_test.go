@@ -59,7 +59,7 @@ func TestAmazonExtraction(t *testing.T) {
 	}
 }
 
-func TestAmazonChallengeDiagnostics(t *testing.T) {
+func TestAmazonChallengeHostOnlyLog(t *testing.T) {
 	var diagnostics bytes.Buffer
 	originalLog := log.Writer()
 	log.SetOutput(&diagnostics)
@@ -76,22 +76,13 @@ func TestAmazonChallengeDiagnostics(t *testing.T) {
 		}
 		fmt.Fprint(writer, `<meta property="og:image" content="/private.png"><form action="/errors/validateCaptcha"><input name="captchacharacters"></form>`)
 	}, "a.co.", "www.amazon.com.")
-	for _, test := range []struct {
-		path, outcome, host string
-		redirects           int
-	}{
-		{"/redirect", "robot_check", "www.amazon.com", 1},
-		{"/short", "robot_check", "a.co", 0},
-		{"/plain", "no_details", "a.co", 0},
-	} {
+	for _, path := range []string{"/redirect", "/short", "/plain"} {
 		diagnostics.Reset()
-		preview, err := fetcher.Fetch(t.Context(), "http://a.co"+test.path)
+		preview, err := fetcher.Fetch(t.Context(), "http://a.co"+path)
 		logged := diagnostics.String()
 		if err != nil || preview.Name != "" || len(preview.JPEG) != 0 ||
-			!strings.Contains(logged, "outcome="+test.outcome+" ") ||
-			!strings.Contains(logged, fmt.Sprintf("final_host=%q redirects=%d", test.host, test.redirects)) ||
-			strings.Contains(logged, "private.png") || strings.Contains(logged, "strip=") || strings.Contains(logged, "validateCaptcha") {
-			t.Fatalf("unexpected preview or diagnostics for %s", test.path)
+			strings.Count(logged, "\n") != 1 || !strings.HasSuffix(logged, "product_preview host=\"a.co\"\n") {
+			t.Fatalf("unexpected preview or diagnostics for %s", path)
 		}
 	}
 }

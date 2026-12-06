@@ -104,7 +104,20 @@ func (fetcher *Fetcher) fetch(ctx context.Context, raw string, imageOnly bool) (
 		return Preview{}, ErrDestination
 	}
 	target, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || fetcher.normalize(target) != nil {
+	if err != nil {
+		return Preview{}, ErrDestination
+	}
+	hadUserInfo := target.User != nil
+	target.User = nil
+	if fetcher.normalize(target) != nil {
+		return Preview{}, ErrDestination
+	}
+	event := "product_preview"
+	if imageOnly {
+		event = "product_image"
+	}
+	defer log.Printf("%s host=%q", event, target.Hostname())
+	if hadUserInfo {
 		return Preview{}, ErrDestination
 	}
 	select {
@@ -126,16 +139,9 @@ func (fetcher *Fetcher) fetch(ctx context.Context, raw string, imageOnly bool) (
 	var preview Preview
 	if imageOnly {
 		preview.JPEG, err = readImage(ctx, client, target, &imageStats)
-		log.Printf("product_image host=%q status=%d bytes=%d outcome=%s reason=%s",
-			target.Hostname(), imageStats.status, imageStats.bytes, imageStats.outcome, imageStats.reason)
 		return preview, err
 	}
 	fetcher.attempts.Add(1)
-	defer func() {
-		log.Printf("product_preview host=%q status=%d bytes=%d outcome=%s name=%t price=%t image=%t image_status=%d image_bytes=%d image_outcome=%s final_host=%q redirects=%d reason=%s image_reason=%s",
-			target.Hostname(), pageStats.status, pageStats.bytes, pageStats.outcome, preview.Name != "", preview.Price != "", len(preview.JPEG) != 0,
-			imageStats.status, imageStats.bytes, imageStats.outcome, pageStats.finalHost, pageStats.redirects, pageStats.reason, imageStats.reason)
-	}()
 	imageStats.outcome = "not_requested"
 	imageStats.reason = "none"
 	body, page, err := readResource(ctx, client, target, maxHTML, &pageStats, "text/html")
@@ -189,9 +195,9 @@ func readImage(ctx context.Context, client *http.Client, asset *url.URL, stats *
 }
 
 type resourceStats struct {
-	status, redirects          int
-	bytes                      int64
-	outcome, finalHost, reason string
+	status, redirects int
+	bytes             int64
+	outcome, reason   string
 }
 
 func requestFailure(err error, tlsFailed bool) string {
@@ -212,7 +218,6 @@ func requestFailure(err error, tlsFailed bool) string {
 
 func readResource(ctx context.Context, client *http.Client, target *url.URL, limit int64, stats *resourceStats, mediaTypes ...string) ([]byte, *url.URL, error) {
 	stats.reason = "none"
-	stats.finalHost = target.Hostname()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		stats.outcome = "invalid_destination"
@@ -233,7 +238,6 @@ func readResource(ctx context.Context, client *http.Client, target *url.URL, lim
 		if err := client.CheckRedirect(next, prior); err != nil {
 			return err
 		}
-		stats.finalHost = next.URL.Hostname()
 		stats.redirects++
 		return nil
 	}
