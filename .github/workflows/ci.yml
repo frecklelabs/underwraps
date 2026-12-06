@@ -189,6 +189,22 @@ jobs:
           docker image save --platform linux/amd64 -o "$archive" "$ref"
           python3 scripts/verify-staging-smoke-profile.py "$archive"
           printf 'Verified staging profile filesystem: `%s` (linux/amd64)\n' "$ref" >> "$GITHUB_STEP_SUMMARY"
+      - name: Build staging bundle candidate
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        id: bundle
+        with:
+          context: .
+          target: staging-bundle
+          push: true
+          tags: ghcr.io/${{ github.repository }}:staging-bundle-sha-${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          platforms: linux/amd64
+      - name: Verify and promote the complete staging bundle
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          DIGEST: ${{ steps.bundle.outputs.digest }}
+          SHA: ${{ github.sha }}
+        run: bash scripts/publish-staging-smoke-bundle.sh
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [test, leak]
