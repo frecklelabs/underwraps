@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -285,7 +286,35 @@ func (f *fixture) mcp(t *testing.T, token, op string, args any, status int) []by
 	if w.Code != status {
 		t.Fatalf("mcp %s got %d want %d: %s", op, w.Code, status, w.Body)
 	}
+	if status == http.StatusUnauthorized && (w.Header().Get("WWW-Authenticate") != "Bearer" || w.Body.String() != "invalid caller\n") {
+		t.Fatal("unexpected MCP authentication response")
+	}
 	return w.Body.Bytes()
+}
+
+func captureMCPRefusals(t *testing.T) func(*testing.T, string) {
+	t.Helper()
+	var output bytes.Buffer
+	writer, flags, prefix := log.Writer(), log.Flags(), log.Prefix()
+	log.SetOutput(&output)
+	log.SetFlags(0)
+	log.SetPrefix("")
+	t.Cleanup(func() {
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+		log.SetPrefix(prefix)
+	})
+	return func(t *testing.T, reason string) {
+		t.Helper()
+		want := ""
+		if reason != "" {
+			want = "MCP token refused reason=" + reason + "\n"
+		}
+		if output.String() != want {
+			t.Errorf("MCP log did not contain exactly the expected safe output for reason %q", reason)
+		}
+		output.Reset()
+	}
 }
 func TestBrowserDisplayName(t *testing.T) {
 	f := newFixture(t)
@@ -479,7 +508,9 @@ func TestSessionRotationLogoutExpiry(t *testing.T) {
 }
 func TestForgedMCPCallerRejected(t *testing.T) {
 	f := newFixture(t)
+	checkLog := captureMCPRefusals(t)
 	f.mcp(t, "", "lists", map[string]any{}, 401)
+	checkLog(t, "bearer_header")
 	for _, mode := range []string{"wrong-audience", "wrong-issuer", "expired", "signature", "subject", "groups"} {
 		claims := f.issuer.claims("owner", "mcp")
 		switch mode {
@@ -499,6 +530,7 @@ func TestForgedMCPCallerRejected(t *testing.T) {
 			token += "x"
 		}
 		f.mcp(t, token, "lists", map[string]any{}, 401)
+		checkLog(t, "token_validation")
 	}
 	token := f.issuer.sign(t, f.issuer.claims("owner", "mcp"))
 	out := f.mcp(t, token, "lists", map[string]any{"viewer": "second"}, 200)
@@ -506,6 +538,7 @@ func TestForgedMCPCallerRejected(t *testing.T) {
 		t.Fatalf("viewer accepted: %s", out)
 	}
 	out = f.mcp(t, token, "lists", map[string]any{}, 200)
+	checkLog(t, "")
 	if bytes.Contains(out, []byte(`"isError":true`)) {
 		t.Fatalf("valid token rejected %s", out)
 	}

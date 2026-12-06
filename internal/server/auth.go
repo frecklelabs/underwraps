@@ -288,15 +288,33 @@ func (s *Server) browser(r *http.Request) (session, bool) {
 	}
 	return v, true
 }
-func (s *Server) caller(r *http.Request) (principal, error) {
+
+type mcpRefusal string
+
+const (
+	mcpAuthenticated    mcpRefusal = ""
+	mcpBearerHeader     mcpRefusal = "bearer_header"
+	mcpTokenType        mcpRefusal = "token_type"
+	mcpTokenValidation  mcpRefusal = "token_validation"
+	mcpIssuerAudience   mcpRefusal = "issuer_audience"
+	mcpUserInfoRequest  mcpRefusal = "userinfo_request"
+	mcpUserInfoResponse mcpRefusal = "userinfo_response"
+	mcpUserInfoIdentity mcpRefusal = "userinfo_identity"
+	mcpUserInfoExpired  mcpRefusal = "userinfo_context_or_expiry"
+)
+
+func (s *Server) caller(r *http.Request) (principal, mcpRefusal) {
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 || !strings.HasPrefix(values[0], "Bearer ") || len(values[0]) > 16384 {
-		return principal{}, errors.New("bearer required")
+		return principal{}, mcpBearerHeader
 	}
 	raw := strings.TrimPrefix(values[0], "Bearer ")
 	if s.cfg.MCPUserInfoURL == "" {
 		p, _, err := s.normalize(r.Context(), raw, s.mcpVerifier, true)
-		return p, err
+		if err != nil {
+			return principal{}, mcpTokenValidation
+		}
+		return p, mcpAuthenticated
 	}
 	return s.userInfoCaller(r.Context(), raw)
 }

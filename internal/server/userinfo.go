@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -16,8 +15,6 @@ import (
 
 const userInfoLimit = 64 << 10
 
-var errUserInfo = errors.New("invalid MCP UserInfo")
-
 func validUserInfoURL(issuer, endpoint, discovered string) bool {
 	issuerURL, issuerErr := url.Parse(issuer)
 	endpointURL, endpointErr := url.Parse(endpoint)
@@ -26,19 +23,22 @@ func validUserInfoURL(issuer, endpoint, discovered string) bool {
 		endpointURL.User == nil && endpointURL.Path != "" && !strings.ContainsAny(endpoint, "?#")
 }
 
-func (s *Server) userInfoCaller(ctx context.Context, raw string) (principal, error) {
+func (s *Server) userInfoCaller(ctx context.Context, raw string) (principal, mcpRefusal) {
 	if !accessTokenType(raw) {
-		return principal{}, errUserInfo
+		return principal{}, mcpTokenType
 	}
 	p, token, err := s.normalize(ctx, raw, s.mcpVerifier, false)
-	if err != nil || !slices.Contains(token.Audience, s.cfg.Issuer) {
-		return principal{}, errUserInfo
+	if err != nil {
+		return principal{}, mcpTokenValidation
+	}
+	if !slices.Contains(token.Audience, s.cfg.Issuer) {
+		return principal{}, mcpIssuerAudience
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.MCPUserInfoURL, nil)
 	if err != nil {
-		return principal{}, errUserInfo
+		return principal{}, mcpUserInfoRequest
 	}
 	req.Header.Set("Authorization", "Bearer "+raw)
 	req.Header.Set("Accept", "application/json")
@@ -46,32 +46,32 @@ func (s *Server) userInfoCaller(ctx context.Context, raw string) (principal, err
 	client.Jar = nil
 	resp, err := client.Do(req)
 	if err != nil {
-		return principal{}, errUserInfo
+		return principal{}, mcpUserInfoRequest
 	}
 	defer resp.Body.Close()
 	mediaType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
 	if resp.StatusCode != http.StatusOK || !strings.EqualFold(strings.TrimSpace(mediaType), "application/json") {
-		return principal{}, errUserInfo
+		return principal{}, mcpUserInfoResponse
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, userInfoLimit+1))
 	if err != nil || len(body) > userInfoLimit {
-		return principal{}, errUserInfo
+		return principal{}, mcpUserInfoResponse
 	}
 	claims := uniqueJSONObject(body)
 	var subject string
 	if json.Unmarshal(claims["sub"], &subject) != nil || subject != p.Identity.Subject ||
 		json.Unmarshal(claims[s.cfg.GroupsClaim], &p.Groups) != nil || p.Groups == nil || len(p.Groups) > 100 {
-		return principal{}, errUserInfo
+		return principal{}, mcpUserInfoIdentity
 	}
 	for _, group := range p.Groups {
 		if group == "" || strings.TrimSpace(group) != group || len(group) > 256 {
-			return principal{}, errUserInfo
+			return principal{}, mcpUserInfoIdentity
 		}
 	}
 	if ctx.Err() != nil || !s.clock().Before(p.Expiry) {
-		return principal{}, errUserInfo
+		return principal{}, mcpUserInfoExpired
 	}
-	return p, nil
+	return p, mcpAuthenticated
 }
 
 func accessTokenType(raw string) bool {
