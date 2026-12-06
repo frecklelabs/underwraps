@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -390,6 +391,45 @@ func TestDestinationPolicy(t *testing.T) {
 	}
 	if _, err := fetcher.Fetch(t.Context(), "http://shop.example/"); !errors.Is(err, ErrDestination) {
 		t.Fatalf("did not reject DNS answers: %v", err)
+	}
+}
+
+func TestFetchRejectsPrivateDNSBeforeDial(t *testing.T) {
+	const host = "shop.example"
+	for _, test := range []struct{ name, address string }{
+		{"rfc1918_10", "10.0.0.1"},
+		{"rfc1918_172", "172.16.0.1"},
+		{"rfc1918_192", "192.168.0.1"},
+		{"ipv4_loopback", "127.0.0.1"},
+		{"ipv4_link_local", "169.254.1.1"},
+		{"metadata", "169.254.169.254"},
+		{"ipv6_unique_local", "fd00::1"},
+		{"ipv6_loopback", "::1"},
+		{"ipv6_link_local", "fe80::1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fetcher, err := New(nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			address := netip.MustParseAddr(test.address)
+			var lookups, dials atomic.Int32
+			fetcher.lookup = func(_ context.Context, network, name string) ([]netip.Addr, error) {
+				lookups.Add(1)
+				if network != "ip" || name != host+"." {
+					t.Errorf("unexpected synthetic lookup: %q %q", network, name)
+				}
+				return []netip.Addr{address}, nil
+			}
+			fetcher.dial = func(context.Context, string, string) (net.Conn, error) {
+				dials.Add(1)
+				return nil, ErrUnavailable
+			}
+			_, err = fetcher.Fetch(t.Context(), "https://"+host+"/product")
+			if !errors.Is(err, ErrDestination) || lookups.Load() != 1 || dials.Load() != 0 {
+				t.Fatalf("fetch: %v, lookups: %d, dial calls: %d; want destination refusal after one lookup and before any dial", err, lookups.Load(), dials.Load())
+			}
+		})
 	}
 }
 
