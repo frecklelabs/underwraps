@@ -82,6 +82,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,10 +114,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        id: image
         with:
           context: .
           push: ${{ steps.tags.outputs.publish == 'true' }}
           tags: ${{ steps.tags.outputs.tags }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
           platforms: linux/amd64
   publish-preview:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -123,6 +128,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -143,15 +151,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        id: image
         with:
           context: .
           target: product-preview
           push: true
           tags: ${{ steps.tag.outputs.image }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
           platforms: linux/amd64
   publish-staging-profile:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: publish-preview
+    needs: [publish, publish-preview]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -200,11 +210,23 @@ jobs:
           labels: org.opencontainers.image.revision=${{ github.sha }}
           platforms: linux/amd64
       - name: Verify and promote the complete staging bundle
+        id: staging
         env:
           IMAGE: ghcr.io/${{ github.repository }}
           DIGEST: ${{ steps.bundle.outputs.digest }}
           SHA: ${{ github.sha }}
         run: bash scripts/publish-staging-smoke-bundle.sh
+      - name: Compare immutable Linux binaries for promotion (shadow only)
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          APP_DIGEST: ${{ needs.publish.outputs.digest }}
+          APP_ATTEMPT: ${{ needs.publish.outputs.attempt }}
+          FETCHER_DIGEST: ${{ needs.publish-preview.outputs.digest }}
+          FETCHER_ATTEMPT: ${{ needs.publish-preview.outputs.attempt }}
+          BUNDLE_DIGEST: ${{ steps.staging.outputs.digest }}
+          PROFILE_DIGEST: ${{ steps.profile.outputs.digest }}
+        run: bash scripts/verify-promotion-publication.sh
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [test, leak]
