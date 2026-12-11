@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.1.0](https://github.com/frecklelabs/underwraps/compare/v1.0.0...v1.1.0) (2026-12-11)
+
+
+### Features
+
+* **deps:** update module golang.org/x/net ( v0.63.0 → v0.64.0 ) ([23c3b9b](https://github.com/frecklelabs/underwraps/commit/23c3b9b6ae20c0377c4ba592e8c35a42c9709cb7))
+* **deps:** update module golang.org/x/net ( v0.64.0 → v0.65.0 ) ([4ed7188](https://github.com/frecklelabs/underwraps/commit/4ed71885ddf902149d57fe29614e319f9e9857a3))
+
+
+### Bug Fixes
+
+* **container:** update image mirror.gcr.io/library/golang ( 1.27.4 → 1.27.5 ) ([a75ed1c](https://github.com/frecklelabs/underwraps/commit/a75ed1c3c4b51df2484841829d05e1e88e1f9b9f))
+* **deps:** update module github.com/modelcontextprotocol/go-sdk ( v1.9.0 → v1.9.1 ) ([efe082a](https://github.com/frecklelabs/underwraps/commit/efe082a0df54801cc4165df06bdc46701c7b83eb))
+* **deps:** update Playwright to 1.65.2 ([a88042c](https://github.com/frecklelabs/underwraps/commit/a88042ce7fd1af4242fcd74a36a2aaaa22a8623c))
+
 ## 1.0.0 (2026-12-04)
 
 
