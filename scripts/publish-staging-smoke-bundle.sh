@@ -41,4 +41,5 @@ fingerprint=$(
 tag="staging-v1-pw$browser_version-main-$stamp-$SHA-$fingerprint"
 [[ ${#tag} -le 128 ]]
 docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$tag" "$ref"
+printf 'digest=%s\n' "$platform" >> "$GITHUB_OUTPUT"
 printf 'Published staging bundle `%s:%s` at `%s` (linux/amd64)\n' "$IMAGE" "$tag" "$platform" >> "$GITHUB_STEP_SUMMARY"
