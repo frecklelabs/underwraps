@@ -1,7 +1,7 @@
 FROM scratch AS staging-profile
 COPY web/tests/staging-profile.mjs web/tests/smoke-lists.mjs /profile/
 
-FROM mirror.gcr.io/library/golang:1.27.5@sha256:4e7a11d248b16260caa034237b6215aeafa85cb8014fd8617b09f3456fd332ad AS source
+FROM mirror.gcr.io/library/golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS source
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
